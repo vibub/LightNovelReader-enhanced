@@ -8,6 +8,7 @@ import io.nightfish.lightnovelreader.api.book.BookVolumes
 import io.nightfish.lightnovelreader.api.book.ChapterContent
 import io.nightfish.lightnovelreader.api.book.ChapterInformation
 import io.nightfish.lightnovelreader.api.book.Volume
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
@@ -172,7 +173,7 @@ class BookRepositoryResultEmissionTest {
 
     @Test
     fun emptyVolumesAreNotUsable() {
-        assertFalse(isUsableBookVolumes(BookVolumes("2890", emptyList())))
+        assertFalse(isUsableBookVolumes(BookVolumes(Identifier.Book("test", "2890"), emptyList())))
     }
 
     @Test
@@ -180,12 +181,12 @@ class BookRepositoryResultEmissionTest {
         assertTrue(
             isUsableBookVolumes(
                 BookVolumes(
-                    bookId = "2890",
+                    bookId = Identifier.Book("test", "2890"),
                     volumes = listOf(
                         Volume(
-                            volumeId = "2890_0",
+                            volumeId = Identifier.Volume("test", "2890_0"),
                             volumeTitle = "第一卷",
-                            chapters = listOf(ChapterInformation("142735", "插图"))
+                            chapters = listOf(ChapterInformation(Identifier.Chapter("test", "142735"), "插图"))
                         )
                     )
                 )
@@ -198,11 +199,11 @@ class BookRepositoryResultEmissionTest {
         assertFalse(
             isUsableChapterContent(
                 ChapterContent(
-                    id = "142735",
+                    id = Identifier.Chapter("test", "142735"),
                     title = "插图",
                     content = buildJsonObject { putJsonArray("components") {} },
                     prevChapter = null,
-                    nextChapter = "142736"
+                    nextChapter = Identifier.Chapter("test", "142736")
                 )
             )
         )
@@ -213,7 +214,7 @@ class BookRepositoryResultEmissionTest {
         assertTrue(
             isUsableChapterContent(
                 ChapterContent(
-                    id = "142735",
+                    id = Identifier.Chapter("test", "142735"),
                     title = "插图",
                     content = buildJsonObject {
                         putJsonArray("components") {
@@ -221,7 +222,7 @@ class BookRepositoryResultEmissionTest {
                         }
                     },
                     prevChapter = null,
-                    nextChapter = "142736"
+                    nextChapter = Identifier.Chapter("test", "142736")
                 )
             )
         )

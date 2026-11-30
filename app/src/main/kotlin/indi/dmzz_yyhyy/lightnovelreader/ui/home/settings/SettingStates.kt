@@ -12,33 +12,34 @@ class SettingState(
     userDataRepository: UserDataRepository,
     coroutineScope: CoroutineScope
 ) : AbstractSettingState(coroutineScope) {
-    val checkUpdateUserData = userDataRepository.booleanUserData(UserDataPath.Settings.App.AutoCheckUpdate.path)
-    val appLocaleKeyUserData = userDataRepository.stringUserData(UserDataPath.Settings.Display.AppLocale.path)
-    val statisticsUserData = userDataRepository.booleanUserData(UserDataPath.Settings.App.Statistics.path)
-    val updateChannelKeyUserData = userDataRepository.stringUserData(UserDataPath.Settings.App.UpdateChannel.path)
-    val distributionPlatformKeyUserData = userDataRepository.stringUserData(UserDataPath.Settings.App.DistributionPlatform.path)
-    val logLevelKeyUserData = userDataRepository.stringUserData(UserDataPath.Settings.Data.LogLevel.path)
-    val isUseProxyUserData = userDataRepository.booleanUserData(UserDataPath.Settings.Data.IsUseProxy.path)
-    val downloadNetworkPolicyUserData = userDataRepository.stringUserData(
-        UserDataPath.Settings.Data.DownloadNetworkPolicy.path
-    )
-    val downloadOnlyWhenChargingUserData = userDataRepository.booleanUserData(
-        UserDataPath.Settings.Data.DownloadOnlyWhenCharging.path
-    )
-    val downloadMinimumFreeStorageMbUserData = userDataRepository.stringUserData(
-        UserDataPath.Settings.Data.DownloadMinimumFreeStorageMb.path
-    )
-    val enableSimplifiedTraditionalTransformUserData = userDataRepository.booleanUserData(
-        UserDataPath.Reader.EnableSimplifiedTraditionalTransform.path
-    )
+    val checkUpdateUserData =
+        userDataRepository.userData(UserDataPath.Settings.App.AutoCheckUpdate)
+    val appLocaleKeyUserData =
+        userDataRepository.userData(UserDataPath.Settings.Display.AppLocale)
+    val statisticsUserData =
+        userDataRepository.userData(UserDataPath.Settings.App.Statistics)
+    val updateChannelKeyUserData =
+        userDataRepository.userData(UserDataPath.Settings.App.UpdateChannel)
+    val logLevelKeyUserData =
+        userDataRepository.userData(UserDataPath.Settings.Data.LogLevel)
+    val isUseProxyUserData =
+        userDataRepository.userData(UserDataPath.Settings.Data.IsUseProxy)
+    val downloadNetworkPolicyUserData =
+        userDataRepository.userData(UserDataPath.Settings.Data.DownloadNetworkPolicy)
+    val downloadOnlyWhenChargingUserData =
+        userDataRepository.userData(UserDataPath.Settings.Data.DownloadOnlyWhenCharging)
+    val downloadMinimumFreeStorageMbUserData =
+        userDataRepository.userData(UserDataPath.Settings.Data.DownloadMinimumFreeStorageMb)
+    val enableSimplifiedTraditionalTransformUserData =
+        userDataRepository.userData(UserDataPath.Reader.EnableSimplifiedTraditionalTransform)
     val dateFormatUserData =
-        userDataRepository.stringUserData(UserDataPath.Settings.Display.DateStyle.path)
+        userDataRepository.userData(UserDataPath.Settings.Display.DateStyle)
     val dateShowYearUserData =
-        userDataRepository.booleanUserData(UserDataPath.Settings.Display.DateShowYear.path)
+        userDataRepository.userData(UserDataPath.Settings.Display.DateShowYear)
     val dateOrderUserData =
-        userDataRepository.stringUserData(UserDataPath.Settings.Display.DateOrder.path)
+        userDataRepository.userData(UserDataPath.Settings.Display.DateOrder)
     val useRelativeTimeUserData =
-        userDataRepository.booleanUserData(UserDataPath.Settings.Display.RelativeTimeStyle.path)
+        userDataRepository.userData(UserDataPath.Settings.Display.RelativeTimeStyle)
 
     val checkUpdate by checkUpdateUserData.asState(true)
     val appLocaleKey by appLocaleKeyUserData.asState("none")

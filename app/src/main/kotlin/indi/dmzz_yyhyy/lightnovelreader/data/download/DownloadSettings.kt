@@ -66,14 +66,14 @@ data class DownloadSettings(
 class DownloadSettingsRepository @Inject constructor(
     userDataRepository: UserDataRepository
 ) {
-    private val networkPolicy = userDataRepository.stringUserData(
-        UserDataPath.Settings.Data.DownloadNetworkPolicy.path
+    private val networkPolicy = userDataRepository.userData(
+        UserDataPath.Settings.Data.DownloadNetworkPolicy
     )
-    private val onlyWhenCharging = userDataRepository.booleanUserData(
-        UserDataPath.Settings.Data.DownloadOnlyWhenCharging.path
+    private val onlyWhenCharging = userDataRepository.userData(
+        UserDataPath.Settings.Data.DownloadOnlyWhenCharging
     )
-    private val minimumFreeStorageMb = userDataRepository.stringUserData(
-        UserDataPath.Settings.Data.DownloadMinimumFreeStorageMb.path
+    private val minimumFreeStorageMb = userDataRepository.userData(
+        UserDataPath.Settings.Data.DownloadMinimumFreeStorageMb
     )
 
     suspend fun get(): DownloadSettings = DownloadSettings(

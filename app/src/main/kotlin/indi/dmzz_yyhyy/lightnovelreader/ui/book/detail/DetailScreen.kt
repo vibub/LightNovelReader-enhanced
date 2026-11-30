@@ -129,7 +129,7 @@ import indi.dmzz_yyhyy.lightnovelreader.ui.home.settings.textformatting.rules.na
 import indi.dmzz_yyhyy.lightnovelreader.utils.DefaultBookCoverRenderer
 import indi.dmzz_yyhyy.lightnovelreader.utils.LocalClaimSnackbarHost
 import indi.dmzz_yyhyy.lightnovelreader.utils.LocalSnackbarHost
-import indi.dmzz_yyhyy.lightnovelreader.utils.dateFormatter
+import indi.dmzz_yyhyy.lightnovelreader.utils.formatDate
 import indi.dmzz_yyhyy.lightnovelreader.utils.fadeInOnce
 import indi.dmzz_yyhyy.lightnovelreader.utils.fadingEdge
 import indi.dmzz_yyhyy.lightnovelreader.utils.isScrollingUp
@@ -137,6 +137,7 @@ import io.nightfish.lightnovelreader.api.book.BookInformation
 import io.nightfish.lightnovelreader.api.book.ChapterInformation
 import io.nightfish.lightnovelreader.api.book.Volume
 import io.nightfish.lightnovelreader.api.error.WebRequestError
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -147,22 +148,22 @@ fun DetailScreen(
     uiState: DetailUiState,
     onClickExportToEpub: (ExportSettings) -> Unit,
     onClickBackButton: () -> Unit,
-    onClickChapter: (String) -> Unit,
+    onClickChapter: (Identifier.Chapter) -> Unit,
     onClickReadFromStart: () -> Unit,
     onClickContinueReading: () -> Unit,
-    onStartCache: (String, List<String>, Boolean) -> Unit,
-    onClearCachedChapters: (String, List<String>) -> Unit,
-    onRetryChapter: (String) -> Unit,
-    requestAddBookToBookshelf: (String) -> Unit,
+    onStartCache: (Identifier.Book, List<Identifier.Chapter>, Boolean) -> Unit,
+    onClearCachedChapters: (Identifier.Book, List<Identifier.Chapter>) -> Unit,
+    onRetryChapter: (Identifier.Chapter) -> Unit,
+    requestAddBookToBookshelf: (Identifier.Book) -> Unit,
     onClickTag: (String) -> Unit,
     onClickCover: (Uri) -> Unit,
     onClickMarkAsRead: () -> Unit,
-    onMarkChaptersAsRead: (List<String>) -> Unit,
-    onMarkReadThrough: (List<String>) -> Unit,
+    onMarkChaptersAsRead: (List<Identifier.Chapter>) -> Unit,
+    onMarkReadThrough: (List<Identifier.Chapter>) -> Unit,
     onRetryBookInformation: () -> Unit,
     onRetryBookVolumes: () -> Unit,
     onClickWebView: (() -> Unit)? = null,
-    onMatchLinovelibBookmark: (String) -> Unit = {}
+    onMatchLinovelibBookmark: (Identifier.Chapter) -> Unit = {}
 ) {
     val navigator = LocalNavigator.current
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
@@ -180,12 +181,12 @@ fun DetailScreen(
     var showClearCacheConfirmation by remember { mutableStateOf(false) }
     var downloadSelectionMode by remember { mutableStateOf(false) }
     var forceRefreshDownload by remember { mutableStateOf(false) }
-    var selectedChapterIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedChapterIds by remember { mutableStateOf<Set<Identifier.Chapter>>(emptySet()) }
     var exportSettings by remember { mutableStateOf(ExportSettings()) }
     var isBookInformationRetryEnabled by remember { mutableStateOf(true) }
     var isBookVolumesRetryEnabled by remember { mutableStateOf(true) }
     var reverseContents by rememberSaveable { mutableStateOf(false) }
-    var chapterToLocate by remember { mutableStateOf<String?>(null) }
+    var chapterToLocate by remember { mutableStateOf<Identifier.Chapter?>(null) }
 
     val allChapterIds = uiState.bookVolumes?.component1()?.volumes.orEmpty()
         .flatMap { it.chapters }
@@ -200,7 +201,7 @@ fun DetailScreen(
         }.toSet()
     }
 
-    fun openDownloadSelection(initialChapterIds: Set<String>? = null) {
+    fun openDownloadSelection(initialChapterIds: Set<Identifier.Chapter>? = null) {
         val chapters = uiState.bookVolumes?.component1()?.volumes.orEmpty()
             .flatMap { it.chapters }
         val availableChapterIds = chapters.map { it.id }.toSet()
@@ -490,7 +491,9 @@ fun DetailScreen(
                 )
             }
         }
-        AnimatedVisibility(visible = showInfoBottomSheet) {
+        // ModalBottomSheet 本身是独立的 Dialog 窗口，不能用 AnimatedVisibility 包裹：
+        // 那样只会推迟窗口移除，期间透明的全屏弹窗会吞掉所有点击和返回操作。
+        if (showInfoBottomSheet) {
             uiState.bookInformation?.onOk { bookInformation ->
                 BookInfoBottomSheet(
                     bookInformation = bookInformation,
@@ -782,21 +785,21 @@ private fun DetailContent(
     bookInformation: BookInformation,
     lazyListState: LazyListState,
     reverseContents: Boolean,
-    chapterToLocate: String?,
-    onLocateChapter: (String) -> Unit,
+    chapterToLocate: Identifier.Chapter?,
+    onLocateChapter: (Identifier.Chapter) -> Unit,
     onChapterLocated: () -> Unit,
-    onClickChapter: (String) -> Unit,
-    cacheBook: (String) -> Unit,
-    onDownloadChapters: (List<String>) -> Unit,
-    onOpenDownloadSelection: (Set<String>) -> Unit,
-    onMarkChaptersAsRead: (List<String>) -> Unit,
-    onMarkReadThrough: (List<String>) -> Unit,
+    onClickChapter: (Identifier.Chapter) -> Unit,
+    cacheBook: (Identifier.Book) -> Unit,
+    onDownloadChapters: (List<Identifier.Chapter>) -> Unit,
+    onOpenDownloadSelection: (Set<Identifier.Chapter>) -> Unit,
+    onMarkChaptersAsRead: (List<Identifier.Chapter>) -> Unit,
+    onMarkReadThrough: (List<Identifier.Chapter>) -> Unit,
     downloadSelectionMode: Boolean,
-    selectedChapterIds: Set<String>,
-    onToggleChapterSelection: (String) -> Unit,
-    onToggleVolumeSelection: (List<String>) -> Unit,
-    onRetryChapter: (String) -> Unit,
-    requestAddBookToBookshelf: (String) -> Unit,
+    selectedChapterIds: Set<Identifier.Chapter>,
+    onToggleChapterSelection: (Identifier.Chapter) -> Unit,
+    onToggleVolumeSelection: (List<Identifier.Chapter>) -> Unit,
+    onRetryChapter: (Identifier.Chapter) -> Unit,
+    requestAddBookToBookshelf: (Identifier.Book) -> Unit,
     onClickTag: (String) -> Unit,
     onClickCover: (Uri) -> Unit,
     onClickShowInfo: () -> Unit,
@@ -807,7 +810,7 @@ private fun DetailContent(
 ) {
     val context = LocalContext.current
     var hideReadChapters by remember { mutableStateOf(false) }
-    var expandedVolumes by rememberSaveable { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    var expandedVolumes by rememberSaveable { mutableStateOf<Map<Identifier.Volume, Boolean>>(emptyMap()) }
     val volumes = uiState.bookVolumes?.component1()?.volumes.orEmpty()
     val readIds = remember(uiState.userReadingData?.maxChapterReadingProgressMap) {
         uiState.userReadingData?.maxChapterReadingProgressMap
@@ -945,13 +948,11 @@ private fun DetailContent(
                 bookmarkUiState = uiState.bookmarkUiState,
                 onClick = {
                     uiState.bookmarkUiState.chapterId
-                        .takeIf { it.isNotBlank() }
                         ?.let(onClickChapter)
                         ?: onClickUnresolvedBookmark()
                 },
                 onLongClick = {
                     uiState.bookmarkUiState.chapterId
-                        .takeIf { it.isNotBlank() }
                         ?.let(onLocateChapter)
                         ?: onClickUnresolvedBookmark()
                 }
@@ -1417,7 +1418,7 @@ private fun BookCardBlock(
     } else {
         stringResource(
             R.string.book_info_update_date,
-            bookInformation.lastUpdated.format(dateFormatter())
+            formatDate(bookInformation.lastUpdated.toLocalDate())
         )
     }
     val wordCountText = bookInformation.wordCount.get()
@@ -1722,7 +1723,7 @@ private fun LinovelibBookmarkBlock(
                 style = typography.bodyLarge,
                 color = colorScheme.onSurface
             )
-            if (bookmarkUiState.chapterId.isBlank()) {
+            if (bookmarkUiState.chapterId == null) {
                 Text(
                     text = stringResource(R.string.linovelib_bookmark_unresolved),
                     style = typography.labelSmall,
@@ -1743,7 +1744,7 @@ private fun LinovelibBookmarkMatchDialog(
     bookmarkTitle: String,
     bookVolumes: io.nightfish.lightnovelreader.api.book.BookVolumes,
     onDismissRequest: () -> Unit,
-    onClickChapter: (String) -> Unit
+    onClickChapter: (Identifier.Chapter) -> Unit
 ) {
     val chapters = remember(bookVolumes) {
         bookVolumes.volumes.flatMap { it.chapters }
@@ -1922,17 +1923,17 @@ private fun VolumeExpandIcon(
 private fun VolumeItem(
     modifier: Modifier,
     volume: Volume,
-    allChapterIds: List<String>,
+    allChapterIds: List<Identifier.Chapter>,
     hideReadChapters: Boolean = false,
-    readCompletedChapterIds: Set<String>,
-    onDownloadChapters: (List<String>) -> Unit,
-    onOpenDownloadSelection: (Set<String>) -> Unit,
-    onMarkChaptersAsRead: (List<String>) -> Unit,
-    onMarkReadThrough: (List<String>) -> Unit,
-    downloadStates: Map<String, ChapterDownloadState>,
+    readCompletedChapterIds: Set<Identifier.Chapter>,
+    onDownloadChapters: (List<Identifier.Chapter>) -> Unit,
+    onOpenDownloadSelection: (Set<Identifier.Chapter>) -> Unit,
+    onMarkChaptersAsRead: (List<Identifier.Chapter>) -> Unit,
+    onMarkReadThrough: (List<Identifier.Chapter>) -> Unit,
+    downloadStates: Map<Identifier.Chapter, ChapterDownloadState>,
     selectionMode: Boolean,
-    selectedChapterIds: Set<String>,
-    onToggleVolumeSelection: (List<String>) -> Unit,
+    selectedChapterIds: Set<Identifier.Chapter>,
+    onToggleVolumeSelection: (List<Identifier.Chapter>) -> Unit,
     expanded: Boolean,
     onToggleExpanded: () -> Unit
 ) {

@@ -1,5 +1,6 @@
 package indi.dmzz_yyhyy.lightnovelreader.benchmark.framework
 
+import android.graphics.Color
 import android.graphics.Rect
 import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
@@ -20,6 +21,16 @@ import org.junit.Before
 abstract class BenchmarkTestCase {
     protected val device: UiDevice =
         UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+
+    protected val documentsPackage: String by lazy {
+        val resolved = shell(
+            "cmd package resolve-activity --brief -a android.intent.action.OPEN_DOCUMENT " +
+                "-c android.intent.category.OPENABLE -t application/octet-stream"
+        )
+        resolved.lineSequence().lastOrNull { '/' in it }
+            ?.substringBefore('/')?.trim()
+            ?: error("No system document picker resolved: $resolved")
+    }
 
     @Before
     fun prepareDeterministicAppState() {
@@ -269,6 +280,18 @@ abstract class BenchmarkTestCase {
         device.waitForIdle()
     }
 
+    protected fun submitSearch(query: String) {
+        replaceText(0, query)
+        val field = device.wait(Until.findObject(By.clazz("android.widget.EditText")), UI_TIMEOUT)
+            ?: error("Search field was not visible")
+        field.click()
+        waitUntil("Search field did not receive focus") {
+            device.findObject(By.clazz("android.widget.EditText"))?.isFocused == true
+        }
+        device.pressEnter()
+        device.waitForIdle()
+    }
+
     protected fun setSliderForText(text: String, fraction: Float) {
         if (!device.hasObject(By.desc("$text slider"))) scrollToText(text)
         var slider: UiObject2? = null
@@ -339,9 +362,9 @@ abstract class BenchmarkTestCase {
         for (y in top until bottom step 8) {
             for (x in left until right step 8) {
                 val pixel = screenshot.getPixel(x, y)
-                red += android.graphics.Color.red(pixel)
-                green += android.graphics.Color.green(pixel)
-                blue += android.graphics.Color.blue(pixel)
+                red += Color.red(pixel)
+                green += Color.green(pixel)
+                blue += Color.blue(pixel)
                 samples++
             }
         }
@@ -351,9 +374,14 @@ abstract class BenchmarkTestCase {
     }
 
     protected fun assertCheckable(index: Int = 0, checked: Boolean) {
-        val controls = device.wait(Until.findObjects(By.checkable(true)), UI_TIMEOUT).orEmpty()
-        assertTrue("Checkable control $index was not visible", controls.size > index)
-        assertEquals("Unexpected checkable state at index $index", checked, controls[index].isChecked)
+        waitUntil("Checkable control $index did not become checked=$checked") {
+            try {
+                val controls = device.findObjects(By.checkable(true))
+                controls.getOrNull(index)?.isChecked == checked
+            } catch (_: StaleObjectException) {
+                false
+            }
+        }
     }
 
     protected fun assertSwitchForText(text: String, checked: Boolean) {
@@ -418,7 +446,7 @@ abstract class BenchmarkTestCase {
 
     companion object {
         const val TARGET_PACKAGE = "indi.dmzz_yyhyy.lightnovelreader_enhanced"
-        private const val TARGET_NAMESPACE = "indi.dmzz_yyhyy.lightnovelreader"
+        const val TARGET_NAMESPACE = "indi.dmzz_yyhyy.lightnovelreader"
         const val DOCUMENTS_PACKAGE = "com.android.documentsui"
         const val PRIMARY_BOOK = "Benchmark Sample Novel"
         const val SECONDARY_BOOK = "Second Benchmark Novel"

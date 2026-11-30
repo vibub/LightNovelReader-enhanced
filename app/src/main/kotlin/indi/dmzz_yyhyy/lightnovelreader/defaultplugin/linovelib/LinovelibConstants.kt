@@ -12,16 +12,20 @@ object LinovelibConstants {
     /** 移动网页入口站点，用于网页搜索与原生筛选。 */
     const val FILTER_BASE_URL = "https://www.bilinovel.net"
     const val SOURCE_NAME = "Linovelib"
-    const val SEARCH_BLOCKED_MESSAGE = "Linovelib 搜索入口被 Cloudflare 拦截。请在网页中搜索并点进小说详情页。"
-    val SOURCE_ID = Identifier("lightnovelreader", SOURCE_NAME)
+    val SOURCE_ID = Identifier.DataSource(Identifier.HOST_NAMESPACE, SOURCE_NAME)
     const val LEGACY_SOURCE_ID: Int = -1488977864
+
+    // 网站解析、URL 和书签保留原始编号；交给宿主时再加上数据源命名空间。
+    fun bookIdentifier(id: String) = SOURCE_ID.child(Identifier::Book, id)
+    fun chapterIdentifier(id: String) = SOURCE_ID.child(Identifier::Chapter, id)
+    internal fun volumeIdentifier(id: String) = SOURCE_ID.child(Identifier::Volume, id)
 
     const val COOKIE_PATH = "linovelib.cookie"
     const val LAST_SYNC_TIME_PATH = "linovelib.last_sync_time"
     const val LAST_SYNC_ERROR_PATH = "linovelib.last_sync_error"
     const val LAST_SYNC_SUMMARY_PATH = "linovelib.last_sync_summary"
 
-    const val SYNC_BOOKSHELF_ID: Int = 0x4C4E4C42
+    val SYNC_BOOKSHELF_ID = SOURCE_ID.child(Identifier::Bookshelf, 0x4C4E4C42.toString())
     const val SYNC_BOOKSHELF_NAME: String = "Linovelib 书架"
 
     // ── 桌面端 URL（Jsoup 数据抓取）──

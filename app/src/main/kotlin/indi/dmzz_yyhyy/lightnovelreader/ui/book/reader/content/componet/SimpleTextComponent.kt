@@ -56,7 +56,8 @@ internal fun SimpleTextComponentContent(
     styleRanges: List<SimpleTextStyleRange>,
     paragraphs: List<ReaderTextParagraph>? = null,
     paragraphSpacing: ReaderParagraphSpacing = ReaderParagraphSpacing(),
-    preparedKey: RubyTextKey? = null
+    preparedKey: RubyTextKey? = null,
+    preparedLayout: PreparedRubyText? = null,
 ) {
     SelectionContainer {
         if (paragraphs == null && styleRanges.none { !it.rubyText.isNullOrBlank() }) {
@@ -71,7 +72,7 @@ internal fun SimpleTextComponentContent(
                 )
                 val key = preparedKey ?: remember(text, styleRanges, paragraphs) { RubyTextKey(text, styleRanges, paragraphs) }
                 val cache = LocalReaderRubyTextCache.current
-                val cached = cache?.get(key, environment)
+                val cached = preparedLayout ?: cache?.get(key, environment)
                 val staleFonts = cached?.hasStaleFonts == true
                 val prepared = remember(key, environment, measurer, cached, staleFonts) {
                     // 预排版未完成时仍计算精确高度，不以临时占位改变章节位置和阅读进度。

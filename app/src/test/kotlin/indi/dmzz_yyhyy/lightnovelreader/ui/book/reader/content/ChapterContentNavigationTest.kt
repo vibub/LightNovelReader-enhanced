@@ -1,6 +1,7 @@
 package indi.dmzz_yyhyy.lightnovelreader.ui.book.reader.content
 
 import io.nightfish.lightnovelreader.api.book.ChapterContent
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 import kotlinx.serialization.json.buildJsonObject
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -30,10 +31,10 @@ class ChapterContentNavigationTest {
         prevChapter: String?,
         nextChapter: String?
     ) = ChapterContent(
-        id = "chapter-current",
+        id = Identifier.Chapter("test", "chapter-current"),
         title = "当前章节",
         content = buildJsonObject { },
-        prevChapter = prevChapter,
-        nextChapter = nextChapter
+        prevChapter = prevChapter?.let { Identifier.Chapter("test", it) },
+        nextChapter = nextChapter?.let { Identifier.Chapter("test", it) }
     )
 }

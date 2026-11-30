@@ -1,25 +1,36 @@
 package indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.explore
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
-import indi.dmzz_yyhyy.lightnovelreader.data.explore.ExploreBookSummaryProvider
+import com.github.michaelbull.result.Err
+import com.github.michaelbull.result.Ok
+import com.github.michaelbull.result.Result
+import indi.dmzz_yyhyy.lightnovelreader.R
 import indi.dmzz_yyhyy.lightnovelreader.data.explore.ManagedExploreExpandedPageDataSource
-import indi.dmzz_yyhyy.lightnovelreader.data.explore.MultiChoiceExploreFilter
+import indi.dmzz_yyhyy.lightnovelreader.data.explore.normalizeMultiChoiceSelection
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.LinovelibConstants
+import indi.dmzz_yyhyy.lightnovelreader.ui.components.FilterDropdown
+import indi.dmzz_yyhyy.lightnovelreader.ui.components.MultiChoiceFilterChip
 import io.nightfish.lightnovelreader.api.book.BookInformation
 import io.nightfish.lightnovelreader.api.book.WordCount
-import io.nightfish.lightnovelreader.api.util.local
+import io.nightfish.lightnovelreader.api.error.WebRequestError
+import io.nightfish.lightnovelreader.api.web.BookPageResult
+import io.nightfish.lightnovelreader.api.web.OptionKey
+import io.nightfish.lightnovelreader.api.web.OptionValues
+import io.nightfish.lightnovelreader.api.web.PageBook
 import io.nightfish.lightnovelreader.api.web.explore.ExploreExpandedPageDataSource
+import io.nightfish.lightnovelreader.api.web.explore.filter.DataSourceFilter
 import io.nightfish.lightnovelreader.api.web.explore.filter.Filter
-import io.nightfish.lightnovelreader.api.web.explore.filter.SingleChoiceFilter
-import io.nightfish.lightnovelreader.api.web.search.SearchResult
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.jsoup.Jsoup
@@ -153,7 +164,7 @@ internal data class LinovelibFilterBook(
     val isComplete: Boolean
 ) {
     fun toBookInformation(): BookInformation = BookInformation(
-        id = id,
+        id = LinovelibConstants.bookIdentifier(id),
         title = title,
         coverUri = coverUrl.toUri(),
         author = author,
@@ -275,261 +286,110 @@ internal class LinovelibFilterPageCache(
 internal class LinovelibFilterPageDataSource(
     private val initialPublishingHouse: String,
     private val pageCache: LinovelibFilterPageCache,
-    override val filterDocumentLoader: LinovelibFilterDocumentLoader? = null
-) : ExploreExpandedPageDataSource, ManagedExploreExpandedPageDataSource, ExploreBookSummaryProvider,
-    LinovelibFilterBrowserDataSource {
-    override val title: String = "筛选"
-
+    override val filterDocumentLoader: LinovelibFilterDocumentLoader? = null,
+    override val title: String = initialPublishingHouse
+) : ExploreExpandedPageDataSource, ManagedExploreExpandedPageDataSource, LinovelibFilterBrowserDataSource {
     private val initializationMutex = Mutex()
-    private val stateLock = Any()
-    private val bookSummaries = mutableMapOf<String, LinovelibFilterBook>()
-    private val loadMoreRequests = Channel<Unit>(Channel.CONFLATED)
-    private val mutableFiltersFlow = MutableStateFlow<List<Filter<*>>>(emptyList())
+    private val mutableFilters = MutableStateFlow<List<Filter<*>>>(emptyList())
+    override val filtersFlow: StateFlow<List<Filter<*>>> = mutableFilters
+    override val filters: List<Filter<*>> get() = filtersFlow.value
 
-    override val filtersFlow: StateFlow<List<Filter<*>>> = mutableFiltersFlow
-    override val filters: List<Filter<*>>
-        get() = mutableFiltersFlow.value
+    @Volatile
+    private var urlKey: OptionKey<LinovelibFilterUrl>? = null
 
-    private var initialized = false
-    private var currentUrl = LinovelibFilterUrl.Default
-    private var loadedPage = 0
-    private var requestedPage = 1
-    private var morePagesAvailable = true
-    override val hasNextPage: Boolean
-        get() = synchronized(stateLock) { morePagesAvailable }
-    private var forceRefreshFirstPage = false
-
-    override fun reset() {
-        synchronized(stateLock) {
-            initialized = false
-            currentUrl = LinovelibFilterUrl.Default
-            resetPagingLocked()
-            forceRefreshFirstPage = false
-            while (loadMoreRequests.tryReceive().isSuccess) {
-                // 清除上次页面会话遗留的加载信号。
-            }
-        }
-        filterDocumentLoader?.resetSession()
-        mutableFiltersFlow.value = emptyList()
+    override suspend fun loadPage(
+        cursor: String?,
+        filters: OptionValues
+    ): Result<BookPageResult.Page, WebRequestError> = try {
+        val number = cursor?.let { checkNotNull(it.toIntOrNull()?.takeIf { page -> page > 1 }) } ?: 1
+        val page = loadFilteredPage(number, filters)
+        Ok(BookPageResult.Page(
+            books = page.books.map { book ->
+                val information = book.toBookInformation()
+                PageBook(information.id, Ok(information))
+            },
+            nextCursor = (number + 1).toString().takeIf { page.hasNextPage && number < Int.MAX_VALUE }
+        ))
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        Err(WebRequestError("", "", error))
     }
 
-    override fun getResultFlow(): Flow<SearchResult> = flow {
-        try {
-            ensureInitialized()
-            val emittedBookIds = mutableSetOf<String>()
-            var page = 1
-            var endEmitted = false
-            while (true) {
-                val targetPage = synchronized(stateLock) { requestedPage }
-                if (page > targetPage) {
-                    if (!endEmitted) {
-                        emit(SearchResult.End())
-                        endEmitted = true
-                    }
-                    loadMoreRequests.receive()
-                    continue
-                }
-
-                endEmitted = false
-                val pageUrl = synchronized(stateLock) { currentUrl.withPage(page) }
-                val forceRefresh = synchronized(stateLock) {
-                    forceRefreshFirstPage && page == 1
-                }
-                val result = pageCache.getPage(pageUrl, forceRefresh)
-                currentCoroutineContext().ensureActive()
-                synchronized(stateLock) {
-                    if (forceRefresh && page == 1) forceRefreshFirstPage = false
-                    loadedPage = page
-                    morePagesAvailable = result.hasNextPage
-                }
-
-                if (page == 1 && result.books.isEmpty()) {
-                    emit(SearchResult.Empty())
-                    return@flow
-                }
-                result.books
-                    .filter { emittedBookIds.add(it.id) }
-                    .forEach { book ->
-                        synchronized(stateLock) { bookSummaries[book.id] = book }
-                        emit(SearchResult.MultipleBook(book.id))
-                    }
-
-                page++
-                if (!result.hasNextPage) {
-                    emit(SearchResult.End())
-                    return@flow
-                }
-            }
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Throwable) {
-            emit(SearchResult.Error(error))
-        }
+    internal suspend fun loadFilteredPage(number: Int, filters: OptionValues): LinovelibFilterPage {
+        val key = initializeOptions()
+        return pageCache.getPage(filters[key].withPage(number))
     }
 
-    override fun getBookSummary(bookId: String): BookInformation? =
-        synchronized(stateLock) { bookSummaries[bookId] }?.toBookInformation()
-
-    override fun loadMore() {
-        requestLoadMore()
+    override fun invalidateResultCache(filters: OptionValues) {
+        urlKey?.let { pageCache.invalidateResultCache(filters[it]) }
     }
 
-    override fun requestLoadMore(): Boolean = synchronized(stateLock) {
-        if (!initialized || !hasNextPage || loadedPage == 0 || requestedPage > loadedPage) {
-            return@synchronized false
-        }
-        requestedPage = loadedPage + 1
-        loadMoreRequests.trySend(Unit)
-        true
-    }
-
-    override fun invalidateCurrentResultCache() {
-        val invalidatedUrl = synchronized(stateLock) {
-            resetPagingLocked()
-            forceRefreshFirstPage = true
-            while (loadMoreRequests.tryReceive().isSuccess) {
-                // 刷新后只保留新的第一页加载信号。
-            }
-            currentUrl
-        }
-        pageCache.invalidateResultCache(invalidatedUrl)
-    }
-
-    private suspend fun ensureInitialized() = initializationMutex.withLock {
-        if (synchronized(stateLock) { initialized }) return@withLock
-
-        val metadata = pageCache.getMetadata()
+    internal suspend fun initializeOptions(): OptionKey<LinovelibFilterUrl> = initializationMutex.withLock {
+        urlKey?.let { return@withLock it }
+        val groups = pageCache.getMetadata().filters.distinctBy(LinovelibFilterGroup::key)
         currentCoroutineContext().ensureActive()
-        val publishingHouseGroup = metadata.filters.firstOrNull {
-            it.key == LinovelibFilterKey.Parameter(
-                LinovelibFilterUrl.PUBLISHING_HOUSE_PARAMETER_INDEX
-            )
+        val publishingHouseGroup = groups.firstOrNull {
+            it.key == LinovelibFilterKey.Parameter(LinovelibFilterUrl.PUBLISHING_HOUSE_PARAMETER_INDEX)
         } ?: error("Linovelib 筛选页没有出版社选项")
-        val publishingHouseOption = publishingHouseGroup.options.firstOrNull { option ->
-            option.title.normalizeFilterName() == initialPublishingHouse.normalizeFilterName()
+        val initialOption = publishingHouseGroup.options.firstOrNull {
+            it.title.normalizeFilterName() == initialPublishingHouse.normalizeFilterName()
         } ?: error("筛选页中未找到出版社：$initialPublishingHouse")
-        val selectedUrl = LinovelibFilterUrl.Default
-            .withOption(publishingHouseGroup.key, publishingHouseOption.url)
-        val filtersByKey = mutableMapOf<LinovelibFilterKey, Filter<*>>()
-        var updatingDependentFilters = false
-
-        fun updateSingleChoiceFilter(
-            key: LinovelibFilterKey,
-            selectedValue: String
-        ) {
-            val group = metadata.filters.firstOrNull { it.key == key } ?: return
-            val selectedTitle = group.options.firstOrNull { option ->
-                option.url.valueFor(key) == selectedValue
-            }?.title ?: return
-            val filter = filtersByKey[key] as? SingleChoiceFilter ?: return
-            if (filter.value == selectedTitle) return
-            updatingDependentFilters = true
-            try {
-                filter.value = selectedTitle
-            } finally {
-                updatingDependentFilters = false
-            }
+        val initialUrl = LinovelibFilterUrl.Default.withOption(publishingHouseGroup.key, initialOption.url)
+        // 地区、出版社和类型共用一份快照，联动变化只触发一次重载。
+        OptionKey("linovelib_filter_url", initialUrl) { it.copy(parameters = it.parameters.toList()) }.also { key ->
+            urlKey = key
+            mutableFilters.value = listOf(DataSourceFilter(key) { url, onChange ->
+                LinovelibFilterRow(groups, url, onChange)
+            })
         }
-
-        val builtFilters = metadata.filters.map { group ->
-            val defaultOption = group.options.firstOrNull { option ->
-                option.url.valueFor(group.key) ==
-                    LinovelibFilterUrl.Default.valueFor(group.key)
-            } ?: group.options.first()
-            val filter: Filter<*> = if (group.maxSelections > 1) {
-                val selectedValues = selectedUrl.valueFor(group.key).split('-').toSet()
-                val selectedTitles = group.options
-                    .filter { it.url.valueFor(group.key) in selectedValues }
-                    .mapTo(linkedSetOf(), LinovelibFilterOption::title)
-                    .let { titles ->
-                        titles.ifEmpty { linkedSetOf(defaultOption.title) }
-                    }
-                MultiChoiceExploreFilter(
-                    title = group.title.local(),
-                    dialogTitle = group.title.local(),
-                    description = "选择${group.title}，最多${group.maxSelections}项".local(),
-                    choices = group.options.map(LinovelibFilterOption::title),
-                    defaultChoice = defaultOption.title,
-                    maxSelections = group.maxSelections
-                ).apply {
-                    value = normalizeSelection(selectedTitles)
-                    addOnChangeListener(Int.MAX_VALUE) { selected ->
-                        if (updatingDependentFilters) return@addOnChangeListener
-                        val normalized = normalizeSelection(selected)
-                        val selectedValue = if (defaultChoice in normalized) {
-                            "0"
-                        } else {
-                            group.options
-                                .filter { it.title in normalized }
-                                .joinToString("-") { it.url.valueFor(group.key) }
-                        }
-                        synchronized(stateLock) {
-                            currentUrl = currentUrl.withValue(group.key, selectedValue)
-                            resetPagingLocked()
-                        }
-                    }
-                }
-            } else {
-                val selectedOption = group.options.firstOrNull { option ->
-                    option.url.valueFor(group.key) == selectedUrl.valueFor(group.key)
-                } ?: defaultOption
-                SingleChoiceFilter(
-                    title = group.title.local(),
-                    dialogTitle = group.title.local(),
-                    description = "选择${group.title}".local(),
-                    choices = group.options.map(LinovelibFilterOption::title),
-                    defaultChoice = defaultOption.title
-                ).apply {
-                    value = selectedOption.title
-                    addOnChangeListener(Int.MAX_VALUE) { selectedTitle ->
-                        if (updatingDependentFilters) return@addOnChangeListener
-                        val option = group.options.firstOrNull { it.title == selectedTitle }
-                            ?: return@addOnChangeListener
-                        synchronized(stateLock) {
-                            currentUrl = currentUrl.withOption(group.key, option.url)
-                            resetPagingLocked()
-                        }
-                        when (group.key) {
-                            LinovelibFilterKey.Parameter(
-                                LinovelibFilterUrl.REGION_PARAMETER_INDEX
-                            ) -> updateSingleChoiceFilter(
-                                key = LinovelibFilterKey.Parameter(
-                                    LinovelibFilterUrl.PUBLISHING_HOUSE_PARAMETER_INDEX
-                                ),
-                                selectedValue = "0"
-                            )
-                            LinovelibFilterKey.Parameter(
-                                LinovelibFilterUrl.PUBLISHING_HOUSE_PARAMETER_INDEX
-                            ) -> updateSingleChoiceFilter(
-                                key = LinovelibFilterKey.Parameter(
-                                    LinovelibFilterUrl.REGION_PARAMETER_INDEX
-                                ),
-                                selectedValue = option.url.parameters[
-                                    LinovelibFilterUrl.REGION_PARAMETER_INDEX
-                                ]
-                            )
-                            else -> Unit
-                        }
-                    }
-                }
-            }
-            filtersByKey[group.key] = filter
-            filter
-        }
-
-        synchronized(stateLock) {
-            currentUrl = selectedUrl.withPage(1)
-            resetPagingLocked()
-            initialized = true
-        }
-        mutableFiltersFlow.value = builtFilters
     }
+}
 
-    private fun resetPagingLocked() {
-        bookSummaries.clear()
-        loadedPage = 0
-        requestedPage = 1
-        morePagesAvailable = true
+@Composable
+private fun LinovelibFilterRow(
+    groups: List<LinovelibFilterGroup>,
+    url: LinovelibFilterUrl,
+    onChange: (LinovelibFilterUrl) -> Unit
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        groups.forEach { group ->
+            key(group.key) {
+                val value = url.valueFor(group.key)
+                val defaultValue = LinovelibFilterUrl.Default.valueFor(group.key)
+                if (group.maxSelections > 1) {
+                    val choices = group.options.map { it.url.valueFor(group.key) to it.title }
+                    val selection = normalizeMultiChoiceSelection(
+                        value.split('-').toSet(), choices.map { it.first }, defaultValue, group.maxSelections
+                    )
+                    val labels = choices.filter { it.first in selection }.joinToString { it.second }
+                    MultiChoiceFilterChip(
+                        title = stringResource(R.string.explore_filter_label, group.title, labels),
+                        selection = selection,
+                        choices = choices,
+                        defaultValue = defaultValue,
+                        maxSelections = group.maxSelections,
+                        onApply = { onChange(url.withValue(group.key, it.joinToString("-"))) }
+                    )
+                } else {
+                    val options = group.options.associateBy { it.url.toAbsoluteUrl() }
+                    val regionIndex = LinovelibFilterUrl.REGION_PARAMETER_INDEX
+                    val selected = options.entries.firstOrNull { (_, option) ->
+                        option.url.valueFor(group.key) == value &&
+                            (group.key != LinovelibFilterKey.Parameter(LinovelibFilterUrl.PUBLISHING_HOUSE_PARAMETER_INDEX) ||
+                                value == defaultValue || option.url.parameters[regionIndex] == url.parameters[regionIndex])
+                    }
+                    FilterDropdown(
+                        title = selected?.let { stringResource(R.string.explore_filter_label, group.title, it.value.title) }
+                            ?: group.title,
+                        selected = value != defaultValue,
+                        choices = options.map { (id, option) -> id to option.title },
+                        selectedOption = selected?.key,
+                        onSelect = { id -> options[id]?.let { onChange(url.withOption(group.key, it.url)) } }
+                    )
+                }
+            }
+        }
     }
 }
 

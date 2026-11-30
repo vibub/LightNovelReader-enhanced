@@ -1,15 +1,18 @@
 package indi.dmzz_yyhyy.lightnovelreader.ui.book.reader
 
 import android.annotation.SuppressLint
+import android.content.Context
+import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.LinovelibConstants
+import indi.dmzz_yyhyy.lightnovelreader.ui.home.explore.search.navigateToLinovelibWebBookDestination
+import indi.dmzz_yyhyy.lightnovelreader.ui.home.settings.sourcechange.navigateToSettingsSourceChangeSettingsDestination
 import android.graphics.Bitmap
 import android.net.Uri
-import android.os.Bundle
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -17,24 +20,22 @@ import androidx.compose.ui.res.stringResource
 import androidx.core.net.toUri
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import android.content.Context
-import indi.dmzz_yyhyy.lightnovelreader.ui.navigation.Navigator
-import indi.dmzz_yyhyy.lightnovelreader.ui.navigation.NavEntryScope
-import indi.dmzz_yyhyy.lightnovelreader.ui.navigation.overlay.overlayEntry
 import com.github.michaelbull.result.onErr
 import com.github.michaelbull.result.onOk
 import indi.dmzz_yyhyy.lightnovelreader.R
 import indi.dmzz_yyhyy.lightnovelreader.ui.LocalNavigator
-import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.LinovelibConstants
 import indi.dmzz_yyhyy.lightnovelreader.ui.book.reader.imageview.ImageViewerScreen
 import indi.dmzz_yyhyy.lightnovelreader.ui.book.reader.imageview.ImageViewerViewModel
 import indi.dmzz_yyhyy.lightnovelreader.ui.components.ColorPickerDialog
-import indi.dmzz_yyhyy.lightnovelreader.ui.home.explore.search.navigateToLinovelibWebBookDestination
-import indi.dmzz_yyhyy.lightnovelreader.ui.home.settings.sourcechange.navigateToSettingsSourceChangeSettingsDestination
 import indi.dmzz_yyhyy.lightnovelreader.ui.home.settings.readerstyle.navigateToSettingsReaderStyleDestination
+import indi.dmzz_yyhyy.lightnovelreader.ui.navigation.NavEntryScope
+import indi.dmzz_yyhyy.lightnovelreader.ui.navigation.Navigator
+import indi.dmzz_yyhyy.lightnovelreader.ui.navigation.overlay.overlayEntry
 import indi.dmzz_yyhyy.lightnovelreader.utils.ImageUtils.saveBitmapAsPng
 import indi.dmzz_yyhyy.lightnovelreader.utils.ImageUtils.uriToBitmap
 import io.nightfish.lightnovelreader.api.Route
+import io.nightfish.lightnovelreader.api.identifier.Identifier
+import io.nightfish.lightnovelreader.api.userdata.UserDataPath
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -44,8 +45,8 @@ fun NavEntryScope.bookReaderDestination() {
         val navigator = LocalNavigator.current
         val viewModel = hiltViewModel<ReaderViewModel>()
         LaunchedEffect(route) {
-            viewModel.bookId = route.bookId
-            viewModel.changeChapter(route.chapterId, restoreProgress = route.restoreProgress)
+            viewModel.changeBookId(route.bookId)
+            viewModel.openChapter(route.chapterId, route.restoreProgress)
         }
         ReaderScreen(
             readingScreenUiState = viewModel.uiState,
@@ -55,38 +56,27 @@ fun NavEntryScope.bookReaderDestination() {
             accumulateReadTime = viewModel::accumulateReadingTime,
             onClickPrevChapter = viewModel::prevChapter,
             onClickNextChapter = viewModel::nextChapter,
-            onSelectChapterFromReaderCatalog = viewModel::selectChapterFromReaderCatalog,
+            onChangeChapter = { viewModel.changeChapter(it) },
+            onReadingProgress = viewModel::updateReadingProgress,
+            flushReadingProgress = viewModel::flushReadingProgress,
             onClickReaderStyleSettings = navigator::navigateToSettingsReaderStyleDestination,
-            onClickBookmark = {
-                viewModel.bookmarkCurrentChapter()
-            },
+            onClickBookmark = { viewModel.bookmarkCurrentChapter() },
             avatarHeaders = viewModel.imageHeader,
-            onOpenChapterComments = if (viewModel.uiState.isLinovelibSource) {
-                viewModel::openChapterComments
-            } else {
-                null
-            },
+            onOpenChapterComments = (viewModel::openChapterComments).takeIf { viewModel.uiState.isLinovelibSource },
             onDismissChapterComments = viewModel::dismissChapterComments,
             onSelectChapterCommentTab = viewModel::selectChapterCommentTab,
             onLoadNextChapterComments = viewModel::loadNextChapterComments,
             onRetryChapterComments = viewModel::retryChapterComments,
             onClickChapterCommentsLogin = if (viewModel.uiState.isLinovelibSource) {
-                {
-                    navigator.navigateToSettingsSourceChangeSettingsDestination(
-                        LinovelibConstants.SOURCE_ID.toString()
-                    )
-                }
-            } else {
-                null
-            },
+                { navigator.navigateToSettingsSourceChangeSettingsDestination(LinovelibConstants.SOURCE_ID.toString()) }
+            } else null,
             onClickWebView = if (viewModel.uiState.isLinovelibSource) {
                 {
-                    val targetWebChapterId = viewModel.currentLinovelibWebChapterId()
-                    navigator.navigateToLinovelibWebBookDestination(viewModel.bookId, targetWebChapterId)
+                    viewModel.uiState.bookId?.let { book ->
+                        navigator.navigateToLinovelibWebBookDestination(book.id, viewModel.currentLinovelibWebChapterId())
+                    }
                 }
-            } else {
-                null
-            }
+            } else null,
         )
     }
     colorPickerDialog()
@@ -95,12 +85,11 @@ fun NavEntryScope.bookReaderDestination() {
 
 @Suppress("UNUSED_PARAMETER")
 fun Navigator.navigateToBookReaderDestination(
-    bookId: String,
-    chapterId: String,
+    bookId: Identifier.Book,
+    chapterId: Identifier.Chapter,
     context: Context? = null,
-    restoreProgress: Boolean = true
+    restoreProgress: Boolean = true,
 ) {
-    // Navigation3 的阅读页面独立持有 ViewModel，不再依赖尚未入栈的详情导航图。
     navigate(Route.Book.Reader(bookId, chapterId, restoreProgress))
 }
 
@@ -124,7 +113,7 @@ private fun NavEntryScope.colorPickerDialog() {
 }
 
 fun Navigator.navigateToColorPickerDialog(
-    colorUserDataPath: String,
+    colorUserDataPath: UserDataPath<Color>,
     colors: List<Long>,
     target: Route.Book.ColorPickerTargetType = Route.Book.ColorPickerTargetType.BACKGROUND
 ) {

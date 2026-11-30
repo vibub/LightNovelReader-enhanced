@@ -1,13 +1,11 @@
 package indi.dmzz_yyhyy.lightnovelreader.data.web
 
 import dalvik.system.PathClassLoader
+import indi.dmzz_yyhyy.lightnovelreader.data.local.room.LightNovelReaderDatabase
+import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.DataSourceEntity
 import indi.dmzz_yyhyy.lightnovelreader.data.plugin.injector.PluginInjector
 import indi.dmzz_yyhyy.lightnovelreader.data.userdata.UserDataRepository
-import indi.dmzz_yyhyy.lightnovelreader.data.web.proxy.ProxyCachedWebBookDataSource
-import indi.dmzz_yyhyy.lightnovelreader.data.web.proxy.ProxyCoalescingWebBookDataSource
-import indi.dmzz_yyhyy.lightnovelreader.data.web.proxy.ProxyPriorityWebBookDataSource
 import indi.dmzz_yyhyy.lightnovelreader.data.web.proxy.ProxyWebBookDataSource
-import indi.dmzz_yyhyy.lightnovelreader.utils.convertOldId
 import indi.dmzz_yyhyy.lightnovelreader.utils.ofId
 import indi.dmzz_yyhyy.lightnovelreader.utils.toLegacyCompatibleSourceId
 import io.nightfish.lightnovelreader.api.identifier.Identifier
@@ -20,9 +18,9 @@ import kotlinx.coroutines.runBlocking
 import javax.inject.Inject
 import javax.inject.Singleton
 
-
 @Singleton
 class WebBookDataSourceManager @Inject constructor(
+    private val database: LightNovelReaderDatabase,
     val userDataRepository: UserDataRepository
 ) : WebBookDataSourceManagerApi {
     private val _webDataSourceItems = mutableListOf<WebDataSourceItem>()
@@ -36,13 +34,15 @@ class WebBookDataSourceManager @Inject constructor(
         webBookDataSource: WebBookDataSource,
         webDataSourceItem: WebDataSourceItem
     ) {
+        require(webDataSourceItem.id == webBookDataSource.id)
         if (_webDataSourceItems.any { it.id == webDataSourceItem.id }) return
+        runBlocking { database.dataSourceDao().register(DataSourceEntity(webBookDataSource.id)) }
         _webDataSourceItems.add(webDataSourceItem)
         webBookDataSources.add(webBookDataSource)
         onWebDataSourceListChange()
     }
 
-    override fun unregisterWebDataSource(webDataSourceId: Identifier) {
+    override fun unregisterWebDataSource(webDataSourceId: Identifier.DataSource) {
         _webDataSourceItems.removeAll { it.id == webDataSourceId }
         webBookDataSources.removeAll { it.id == webDataSourceId }
         onWebDataSourceListChange()
@@ -54,6 +54,7 @@ class WebBookDataSourceManager @Inject constructor(
         classLoader: PathClassLoader,
         injector: PluginInjector,
         packageName: String,
+        namespace: String,
         webDataSourceClassNames: List<String>
     ) {
         val items = mutableListOf<WebDataSourceItem>()
@@ -62,7 +63,10 @@ class WebBookDataSourceManager @Inject constructor(
                 runCatching { classLoader.loadClass(className) }.getOrNull() ?: return@forEach
             if (!WebBookDataSource::class.java.isAssignableFrom(clazz)) return@forEach
             val instance = injector.provide<WebBookDataSource>(clazz)
-            if (instance is WebBookDataSource) items.add(loadWebDataSourceClass(instance))
+            if (instance is WebBookDataSource) {
+                require(instance.id.namespace == namespace) { "Datasource namespace must match plugin namespace" }
+                items.add(loadWebDataSourceClass(instance))
+            }
         }
         webDataSourceItemListMap[packageName] = items
     }
@@ -112,39 +116,24 @@ class WebBookDataSourceManager @Inject constructor(
     /**
      * 为后台任务按已保存的数据源 ID 创建独立的代理链，避免切换当前数据源后读写到错误的源。
      */
-    fun getWebDataSourceProvider(id: Identifier): ProxyWebBookDataSource? =
-        webBookDataSources
-            .find { it.id == id }
+    fun getWebDataSourceProvider(id: Identifier.DataSource): ProxyWebBookDataSource? =
+        webBookDataSources.find { it.id == id }
             ?.also { it.onLoad() }
-            ?.let { source ->
-                ProxyCachedWebBookDataSource(
-                    ProxyCoalescingWebBookDataSource(
-                        ProxyPriorityWebBookDataSource(source)
-                    )
-                )
-            }
+            ?.let(::createWebDataSourceProxy)
 
     /**
-     * 根据旧版本任务中保存的整数源 ID 恢复数据源。
-     * 新任务优先保存完整的 [Identifier]，此方法只作为缺少 source_key 的兼容回退。
+     * 按旧任务的整数源 ID 查找数据源；新任务优先使用完整的 [Identifier.DataSource]。
      */
     fun getWebDataSourceProvider(sourceId: Int): ProxyWebBookDataSource? =
-        webBookDataSources
-            .find { it.id.toLegacyCompatibleSourceId() == sourceId }
-            ?.also { it.onLoad() }
-            ?.let { source ->
-                ProxyCachedWebBookDataSource(
-                    ProxyCoalescingWebBookDataSource(
-                        ProxyPriorityWebBookDataSource(source)
-                    )
-                )
-            }
+        webBookDataSources.find { it.id.toLegacyCompatibleSourceId() == sourceId }
+            ?.id
+            ?.let { getWebDataSourceProvider(it) }
 
     fun onWebDataSourceListChange() = runBlocking {
         val webDataSourcesId = userDataRepository
-            .stringUserData(UserDataPath.Settings.Data.WebDataSourceId.path)
+            .userData(UserDataPath.Settings.Data.WebDataSourceId)
             .get()
-            ?.convertOldId() ?: "Wenku8".ofId()
+            ?: "Wenku8".ofId(Identifier::DataSource)
         mutableWebDataSourceProvider.update(
             webBookDataSources
                 .find { it.id == webDataSourcesId }

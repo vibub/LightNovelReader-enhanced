@@ -3,6 +3,9 @@ package indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.book
 import android.net.Uri
 import androidx.core.net.toUri
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.LinovelibConstants
+import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.LinovelibConstants.bookIdentifier
+import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.LinovelibConstants.chapterIdentifier
+import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.LinovelibConstants.volumeIdentifier
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.net.LinovelibBlockedException
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.net.LinovelibHttpException
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.net.LinovelibJsoup
@@ -14,7 +17,7 @@ import io.nightfish.lightnovelreader.api.book.Volume
 import io.nightfish.lightnovelreader.api.book.WordCount
 import io.nightfish.lightnovelreader.api.content.builder.ContentBuilder
 import io.nightfish.lightnovelreader.api.content.builder.image
-import io.nightfish.lightnovelreader.api.content.component.ImageComponentData
+import io.nightfish.lightnovelreader.api.content.component.data.ImageComponentData
 import io.nightfish.lightnovelreader.api.content.component.SimpleTextComponentData
 import io.nightfish.lightnovelreader.api.content.component.SimpleTextStyleRange
 import kotlinx.serialization.json.JsonObject
@@ -84,7 +87,7 @@ class LinovelibWebsiteDataSource(
             ?: Regex("\\d+(?:\\.\\d+)?\\s*[万千]?字").find(document.text())?.value
             ?: ""
         return BookInformation(
-            id = bookId,
+            id = bookIdentifier(bookId),
             title = title.cleanText(),
             subtitle = "",
             coverUri = LinovelibJsoup.normalizeCoverUrl(cover).takeIf { it.isNotBlank() }?.toUri() ?: Uri.EMPTY,
@@ -141,7 +144,7 @@ class LinovelibWebsiteDataSource(
         require(isUsableLinovelibCatalog(volumes)) {
             "Linovelib book $bookId has no catalog chapters"
         }
-        return BookVolumes(bookId, volumes)
+        return BookVolumes(bookIdentifier(bookId), volumes)
     }
 
     suspend fun getChapterContent(chapterId: String, bookId: String): ChapterContent {
@@ -277,11 +280,11 @@ class LinovelibWebsiteDataSource(
             ChapterNavigation()
         }
         return ChapterContent(
-            id = normalizedChapterId,
+            id = chapterIdentifier(normalizedChapterId),
             title = cleanTitle.ifBlank { navigation.currentTitle },
             content = content,
-            prevChapter = lastChapterId.ifBlank { navigation.lastChapterId }.takeIf { it.isNotBlank() },
-            nextChapter = nextChapterId.ifBlank { navigation.nextChapterId }.takeIf { it.isNotBlank() }
+            prevChapter = lastChapterId.ifBlank { navigation.lastChapterId }.takeIf(String::isNotBlank)?.let(::chapterIdentifier),
+            nextChapter = nextChapterId.ifBlank { navigation.nextChapterId }.takeIf(String::isNotBlank)?.let(::chapterIdentifier)
         )
     }
 
@@ -317,7 +320,7 @@ class LinovelibWebsiteDataSource(
                 ?.takeIf { it.isNotBlank() }
                 ?: element.textAfterLabel("作者").orEmpty()
             BookInformation(
-                id = bookId,
+                id = bookIdentifier(bookId),
                 title = title,
                 subtitle = "",
                 coverUri = cover.takeIf { it.isNotBlank() }?.toUri() ?: Uri.EMPTY,
@@ -374,7 +377,7 @@ class LinovelibWebsiteDataSource(
             val volumes = volumeCandidates.zip(resolvedChaptersByVolume).mapIndexedNotNull { index, (volume, chapters) ->
                 if (chapters.isEmpty()) return@mapIndexedNotNull null
                 Volume(
-                    volumeId = "${bookId}_$index",
+                    volumeId = volumeIdentifier("${bookId}_$index"),
                     volumeTitle = volume.first.volumeTitle() ?: "第 ${index + 1} 卷",
                     chapters = chapters
                 )
@@ -385,7 +388,7 @@ class LinovelibWebsiteDataSource(
             document.select("#volume-list a[href], #chapter-list a[href], .chapter-list a[href], .catalog a[href], a[href]")
                 .mapNotNull { it.toCatalogChapterCandidate(bookId) }
         ).resolveMissingCatalogChapters(missingChapterIdResolver).single()
-        return if (chapters.isEmpty()) emptyList() else listOf(Volume(bookId, "正文", chapters))
+        return if (chapters.isEmpty()) emptyList() else listOf(Volume(volumeIdentifier(bookId), "正文", chapters))
     }
 
     private suspend fun getChapterDocument(
@@ -509,12 +512,12 @@ class LinovelibWebsiteDataSource(
 
     private suspend fun getChapterNavigation(bookId: String, chapterId: String): ChapterNavigation {
         val chapters = getBookVolumes(bookId).volumes.flatMap { it.chapters }
-        val index = chapters.indexOfFirst { it.id == chapterId }
+        val index = chapters.indexOfFirst { it.id.id == chapterId }
         if (index < 0) return ChapterNavigation()
         return ChapterNavigation(
             currentTitle = chapters[index].title,
-            lastChapterId = chapters.getOrNull(index - 1)?.id ?: "",
-            nextChapterId = chapters.getOrNull(index + 1)?.id ?: ""
+            lastChapterId = chapters.getOrNull(index - 1)?.id?.id.orEmpty(),
+            nextChapterId = chapters.getOrNull(index + 1)?.id?.id.orEmpty()
         )
     }
 
@@ -683,7 +686,7 @@ class LinovelibWebsiteDataSource(
         val id: String?,
         val title: String
     ) {
-        fun toChapterInformation(): ChapterInformation? = id?.let { ChapterInformation(it, title) }
+        fun toChapterInformation(): ChapterInformation? = id?.let { ChapterInformation(chapterIdentifier(it), title) }
     }
 
     data class LinovelibExploreBook(
@@ -729,7 +732,7 @@ class LinovelibWebsiteDataSource(
 }
 
 internal fun isUsableLinovelibCatalog(volumes: List<Volume>): Boolean =
-    volumes.any { volume -> volume.chapters.any { chapter -> chapter.id.isNotBlank() } }
+    volumes.any { volume -> volume.chapters.any { chapter -> chapter.id.id.isNotBlank() } }
 
 internal fun hasRenderableLinovelibChapterContent(componentCount: Int): Boolean = componentCount > 0
 

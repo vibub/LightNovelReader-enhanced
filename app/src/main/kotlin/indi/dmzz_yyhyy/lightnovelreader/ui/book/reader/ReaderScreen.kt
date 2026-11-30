@@ -18,17 +18,23 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeContent
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomAppBar
@@ -38,6 +44,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme.colorScheme
 import androidx.compose.material3.MaterialTheme.typography
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SheetState
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -51,17 +58,25 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -76,9 +91,9 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil3.compose.AsyncImagePainter
 import com.github.michaelbull.result.get
 import com.github.michaelbull.result.getError
 import com.github.michaelbull.result.getOrElse
@@ -86,9 +101,8 @@ import com.github.michaelbull.result.map
 import com.github.michaelbull.result.onOk
 import indi.dmzz_yyhyy.lightnovelreader.R
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.book.LinovelibChapterContentParser
-import indi.dmzz_yyhyy.lightnovelreader.ui.book.reader.content.ChapterContentUiState
-import indi.dmzz_yyhyy.lightnovelreader.ui.book.reader.content.ContentComponent
-import indi.dmzz_yyhyy.lightnovelreader.ui.book.reader.content.scroll.ScrollContentUiState
+import indi.dmzz_yyhyy.lightnovelreader.ui.book.reader.content.ChapterContent
+import indi.dmzz_yyhyy.lightnovelreader.ui.book.reader.content.isVertical
 import indi.dmzz_yyhyy.lightnovelreader.ui.components.AnimatedText
 import indi.dmzz_yyhyy.lightnovelreader.ui.components.AnimatedTextLine
 import indi.dmzz_yyhyy.lightnovelreader.ui.components.LnrSnackbar
@@ -99,10 +113,17 @@ import indi.dmzz_yyhyy.lightnovelreader.utils.LocalSnackbarHost
 import indi.dmzz_yyhyy.lightnovelreader.utils.readerBackgroundColor
 import indi.dmzz_yyhyy.lightnovelreader.utils.rememberReaderBackgroundPainter
 import indi.dmzz_yyhyy.lightnovelreader.utils.showSnackbar
+import io.nightfish.lightnovelreader.api.identifier.Identifier
+import indi.dmzz_yyhyy.lightnovelreader.ui.book.reader.content.scroll.ScrollReadingAnchor
+import io.nightfish.lightnovelreader.api.ui.LocalReaderStyle
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.LocalTime
 import java.util.Locale
 import kotlin.time.Duration.Companion.seconds
@@ -114,11 +135,13 @@ fun ReaderScreen(
     readingScreenUiState: ReaderScreenUiState,
     settingState: SettingState,
     onClickBackButton: () -> Unit,
-    accumulateReadTime: (bookId: String, Int) -> Unit,
-    updateTotalReadingTime: (bookId: String, Int) -> Unit,
+    accumulateReadTime: (bookId: Identifier.Book, Int) -> Unit,
+    updateTotalReadingTime: (bookId: Identifier.Book, Int) -> Unit,
     onClickPrevChapter: () -> Unit,
     onClickNextChapter: () -> Unit,
-    onSelectChapterFromReaderCatalog: (chapterId: String) -> Unit,
+    onChangeChapter: (chapterId: Identifier.Chapter) -> Unit,
+    onReadingProgress: (Identifier.Chapter, Long, Float, Boolean, ScrollReadingAnchor?) -> Unit,
+    flushReadingProgress: () -> Unit,
     onClickReaderStyleSettings: () -> Unit,
     onClickBookmark: () -> Unit,
     onClickWebView: (() -> Unit)? = null,
@@ -139,14 +162,12 @@ fun ReaderScreen(
     var lastBackPressTime: Long by remember { mutableLongStateOf(0) }
     var showSettingsBottomSheet by remember { mutableStateOf(false) }
     var showChapterSelectionBottomSheet by remember { mutableStateOf(false) }
-    var selectedVolumeId by remember { mutableStateOf("") }
     var shownParserWarningKey by remember { mutableStateOf("") }
     var parserWarningToShow by remember { mutableStateOf<String?>(null) }
+    var selectedVolumeId by remember { mutableStateOf<Identifier.Volume?>(null) }
+    var isNavigatingToReaderStyle by remember { mutableStateOf(false) }
 
     val coroutineScope = rememberCoroutineScope()
-    val settingsBottomSheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden)
-    val chaptersBottomSheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden)
-    val commentsBottomSheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden)
 
     val claim = LocalClaimSnackbarHost.current
 
@@ -155,7 +176,7 @@ fun ReaderScreen(
         onDispose { claim(false) }
     }
 
-    val currentChapter = readingScreenUiState.contentUiState?.readingChapterContent?.get()
+    val currentChapter = readingScreenUiState.currentChapterContent?.get()
     val parserWarning = currentChapter?.sourceContent
         ?.get(LinovelibChapterContentParser.WARNING_KEY)
         ?.jsonPrimitive
@@ -210,7 +231,7 @@ fun ReaderScreen(
             ) {
                 TopBar(
                     onClickBackButton = onClickBackButton,
-                    title = readingScreenUiState.contentUiState?.readingChapterContent
+                    title = readingScreenUiState.currentChapterContent
                         ?.map { it.title }
                         ?.getOrElse { loadingChapterTitle }
                         ?: loadingChapterTitle,
@@ -219,7 +240,12 @@ fun ReaderScreen(
             }
         },
         snackbarHost = {
-            SnackbarHost(LocalSnackbarHost.current) { data ->
+            SnackbarHost(
+                hostState = LocalSnackbarHost.current,
+                modifier = Modifier.windowInsetsPadding(
+                    WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
+                )
+            ) { data ->
                 LnrSnackbar(
                     data,
                     modifier = Modifier
@@ -234,7 +260,13 @@ fun ReaderScreen(
                 exit = shrinkVertically()
             ) {
                 BottomBar(
-                    chapterContent = readingScreenUiState.contentUiState?.readingChapterContent?.get(),
+                    chapterContent = currentChapter,
+                    hasNextChapter = readingScreenUiState.currentChapterContent
+                        ?.get()
+                        ?.hasNextChapter(readingScreenUiState.bookVolumes?.get()) == true,
+                    hasPrevChapter = readingScreenUiState.currentChapterContent
+                        ?.get()
+                        ?.hasPrevChapter(readingScreenUiState.bookVolumes?.get()) == true,
                     onClickPrevChapter = onClickPrevChapter,
                     onClickNextChapter = onClickNextChapter,
                     onClickSettings = { showSettingsBottomSheet = true },
@@ -248,24 +280,6 @@ fun ReaderScreen(
         containerColor = readerBackgroundColor(settingState),
         contentWindowInsets = WindowInsets(0, 0, 0, 0)
     ) { _ ->
-        val hasContentLoopBackground = readingScreenUiState.contentUiState != null &&
-            settingState.backgroundImageDisplayMode == MenuOptions.ReaderBgImageDisplayModeOptions.Loop
-        if (settingState.enableBackgroundImage && !hasContentLoopBackground) {
-            val bgPainter = rememberReaderBackgroundPainter(settingState)
-            val bgState by remember(bgPainter) {
-                (bgPainter as? AsyncImagePainter)?.state
-            }?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(null) }
-
-            key(bgState) {
-                Image(
-                    modifier = Modifier.fillMaxSize(),
-                    painter = bgPainter,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop
-                )
-            }
-        }
-
         Content(
             isImmersive = isImmersive,
             readingScreenUiState = readingScreenUiState,
@@ -275,6 +289,8 @@ fun ReaderScreen(
             onClickPrevChapter = onClickPrevChapter,
             onClickNextChapter = onClickNextChapter,
             onChangeIsImmersive = { isImmersive = !isImmersive },
+            onReadingProgress = onReadingProgress,
+            flushReadingProgress = flushReadingProgress,
             onClickChapterComments = onOpenChapterComments
         )
     }
@@ -290,83 +306,114 @@ fun ReaderScreen(
             }
         )
     }
-    AnimatedVisibility(visible = showSettingsBottomSheet) {
+    // 注意：ModalBottomSheet 在 Android 上是一个独立的、全屏且模态的 Dialog 窗口
+    // (cancel() 被重写为空操作，面板隐藏后其返回键处理也会被禁用)。
+    // 只要这个窗口没有被及时移除，它就会吞掉整个屏幕的点击与返回手势，表现为"界面卡死"。
+    // 因此这里：
+    // 1. 不再用 AnimatedVisibility 包裹 —— 它无法给另一个窗口做动画，只会推迟 Dialog 的移除时机；
+    // 2. 每次打开都使用全新的 SheetState，避免沿用上一次残留(被打断/超时)的状态导致面板不可见但窗口仍在；
+    // 3. 跳转到"阅读器样式"前先收起并移除弹窗，等窗口真正销毁后再导航，
+    //    而不是让弹窗窗口悬挂在新页面之上，依赖页面切换动画结束才被动销毁
+    //    (realme UI 5.0 等机型上会因此卡死：无法返回、无法点击)。
+    if (showSettingsBottomSheet) {
+        val settingsBottomSheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden)
         SettingsBottomSheet(
             sheetState = settingsBottomSheetState,
             onDismissRequest = {
-                coroutineScope.launch { settingsBottomSheetState.hide() }.invokeOnCompletion {
-                    if (!settingsBottomSheetState.isVisible) {
-                        showSettingsBottomSheet = false
-                    }
-                }
+                // ModalBottomSheet 在回调 onDismissRequest 之前已经完成了隐藏动画，直接移除即可
                 showSettingsBottomSheet = false
             },
             settingState = settingState,
-            onClickReaderStyleSettings = onClickReaderStyleSettings
+            onClickReaderStyleSettings = {
+                if (!isNavigatingToReaderStyle) {
+                    isNavigatingToReaderStyle = true
+                    // 使用阅读页自身的 coroutineScope，而不是弹窗内部的 scope：
+                    // 弹窗被移除时其内部 scope 会被取消，导致后续导航永远不会执行。
+                    coroutineScope.launch {
+                        try {
+                            settingsBottomSheetState.hideSafely()
+                            showSettingsBottomSheet = false
+                            // 等待两帧：第一帧的重组会把弹窗移出组合(onDispose 中 dismiss Dialog)，
+                            // 确保 Dialog 窗口已从 WindowManager 中移除、焦点回到 Activity 后再导航
+                            withFrameNanos { }
+                            withFrameNanos { }
+                            Log.i("ReaderScreen", "Settings sheet closed, navigating to reader style")
+                            onClickReaderStyleSettings()
+                        } finally {
+                            showSettingsBottomSheet = false
+                            isNavigatingToReaderStyle = false
+                        }
+                    }
+                }
+            }
         )
     }
 
-    AnimatedVisibility(visible = showChapterSelectionBottomSheet) {
-        readingScreenUiState.contentUiState?.let { contentUiState ->
-            contentUiState.readingChapterId?.let { readingChapterId ->
-                ChapterSelectionBottomSheet(
-                        sheetState = chaptersBottomSheetState,
-                        selectedVolumeId = selectedVolumeId,
-                        bookVolumes = readingScreenUiState.bookVolumes?.get(),
-                        error = readingScreenUiState.bookVolumes?.getError(),
-                        readingChapterId = readingChapterId,
-                        onDismissRequest = {
-                            coroutineScope.launch { chaptersBottomSheetState.hide() }
-                                .invokeOnCompletion {
-                                    if (!chaptersBottomSheetState.isVisible) {
-                                        showChapterSelectionBottomSheet = false
-                                    }
-                                }
-                            showChapterSelectionBottomSheet = false
-                            selectedVolumeId = readingScreenUiState.bookVolumes?.get()?.volumes
-                                ?.firstOrNull { volume ->
-                                    volume.chapters.any {
-                                        it.id == readingChapterId
-                                    }
-                                }?.volumeId.orEmpty()
-                        },
-                        onClickChapter = { chapterId ->
-                            onSelectChapterFromReaderCatalog(chapterId)
-                            coroutineScope.launch { chaptersBottomSheetState.hide() }
-                                .invokeOnCompletion {
-                                    if (!chaptersBottomSheetState.isVisible) {
-                                        showChapterSelectionBottomSheet = false
-                                    }
-                                }
-                        },
-                        onChangeSelectedVolumeId = {
-                            selectedVolumeId = it
-                        }
-                )
-            }
-
-            LaunchedEffect(readingScreenUiState.bookVolumes) {
-                contentUiState.readingChapterId?.let { chapterId ->
-                    readingScreenUiState.bookVolumes?.onOk { bookVolumes ->
-                        selectedVolumeId = bookVolumes.volumes.firstOrNull { volume ->
+    if (showChapterSelectionBottomSheet) {
+        val chaptersBottomSheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden)
+        // 使用 chapterId 而不是 currentChapterContent：
+        // 原先章节正文加载失败(Err)或切换章节加载中(null)时目录弹窗会直接消失/无法打开，
+        // 用户无法通过目录换到其它章节；且标记位残留，正文加载完成后弹窗又会突然弹出。
+        val readingChapterId = readingScreenUiState.chapterId
+        if (readingChapterId == null) {
+            LaunchedEffect(Unit) { showChapterSelectionBottomSheet = false }
+        } else {
+            ChapterSelectionBottomSheet(
+                sheetState = chaptersBottomSheetState,
+                selectedVolumeId = selectedVolumeId,
+                bookVolumes = readingScreenUiState.bookVolumes?.get(),
+                error = readingScreenUiState.bookVolumes?.getError(),
+                readingChapterId = readingChapterId,
+                onDismissRequest = {
+                    showChapterSelectionBottomSheet = false
+                    selectedVolumeId = readingScreenUiState.bookVolumes?.get()?.volumes
+                        ?.firstOrNull { volume ->
                             volume.chapters.any {
-                                it.id == chapterId
+                                it.id == readingChapterId
                             }
-                        }?.volumeId ?: ""
+                        }?.volumeId
+                },
+                onClickChapter = { chapterId ->
+                    onChangeChapter(chapterId)
+                    coroutineScope.launch {
+                        try {
+                            chaptersBottomSheetState.hideSafely()
+                        } finally {
+                            // 无论隐藏动画是否被打断，都要移除弹窗窗口
+                            showChapterSelectionBottomSheet = false
+                        }
                     }
+                },
+                onChangeSelectedVolumeId = {
+                    selectedVolumeId = it
                 }
+            )
+        }
+        LaunchedEffect(readingScreenUiState.bookVolumes) {
+            val readingChapterId = readingScreenUiState.chapterId ?: return@LaunchedEffect
+            readingScreenUiState.bookVolumes?.onOk { bookVolumes ->
+                selectedVolumeId = bookVolumes.volumes.firstOrNull { volume ->
+                    volume.chapters.any {
+                        it.id == readingChapterId
+                    }
+                }?.volumeId
             }
         }
     }
 
-    AnimatedVisibility(visible = readingScreenUiState.chapterCommentsUiState.isVisible) {
+    if (readingScreenUiState.chapterCommentsUiState.isVisible) {
+        val commentsBottomSheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden)
         ChapterCommentsBottomSheet(
             sheetState = commentsBottomSheetState,
             uiState = readingScreenUiState.chapterCommentsUiState,
             avatarHeaders = avatarHeaders,
             onDismissRequest = {
-                coroutineScope.launch { commentsBottomSheetState.hide() }.invokeOnCompletion {
-                    if (!commentsBottomSheetState.isVisible) onDismissChapterComments()
+                coroutineScope.launch {
+                    try {
+                        commentsBottomSheetState.hideSafely()
+                    } finally {
+                        onDismissChapterComments()
+                    }
                 }
             },
             onSelectTab = onSelectChapterCommentTab,
@@ -379,46 +426,35 @@ fun ReaderScreen(
 }
 
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun Content(
     isImmersive: Boolean,
     readingScreenUiState: ReaderScreenUiState,
     settingState: SettingState,
-    updateTotalReadingTime: (bookId: String, Int) -> Unit,
-    accumulateReadingTime: (bookId: String, Int) -> Unit,
+    updateTotalReadingTime: (bookId: Identifier.Book, Int) -> Unit,
+    accumulateReadingTime: (bookId: Identifier.Book, Int) -> Unit,
     onClickPrevChapter: () -> Unit,
     onClickNextChapter: () -> Unit,
     onChangeIsImmersive: () -> Unit,
-    onClickChapterComments: ((ChapterEndContext) -> Unit)?
+    onReadingProgress: (Identifier.Chapter, Long, Float, Boolean, ScrollReadingAnchor?) -> Unit,
+    flushReadingProgress: () -> Unit,
+    onClickChapterComments: ((ChapterEndContext) -> Unit)?,
 ) {
     val context = LocalContext.current
     val activity = context as Activity
     val window = activity.window
     val density = LocalDensity.current
     val loadingChapterTitle = stringResource(R.string.reader_chapter_loading)
-    val chapterTitleById = remember(readingScreenUiState.bookVolumes) {
-        readingScreenUiState.bookVolumes?.get()?.volumes
-            ?.flatMap { it.chapters }
-            ?.associate { it.id to it.title }
-            ?: emptyMap()
-    }
 
-    val stableSafeTopDp by remember {
-        mutableStateOf(
-            with(density) {
-                WindowInsetsCompat
-                    .toWindowInsetsCompat(activity.window.decorView.rootWindowInsets)
-                    .getInsetsIgnoringVisibility(WindowInsetsCompat.Type.statusBars())
-                    .top
-                    .toDp()
-            }
-        )
-    }
+    val stableInsets = WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
+    val stableSafeTopDp = with(density) { stableInsets.getTop(density).toDp() }
+    val stableSafeBottomDp = with(density) { stableInsets.getBottom(density).toDp() }
 
-    val originalUiFlags = remember {
-        @Suppress("DEPRECATION")
-        window.decorView.systemUiVisibility
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { flushReadingProgress() }
+
+    val originalSystemBarsBehavior = remember(window) {
+        WindowCompat.getInsetsController(window, window.decorView).systemBarsBehavior
     }
 
     var isRunning by remember { mutableStateOf(false) }
@@ -436,19 +472,11 @@ fun Content(
         )
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(window) {
         onDispose {
             val controller = WindowCompat.getInsetsController(window, window.decorView)
             controller.show(WindowInsetsCompat.Type.systemBars())
-        }
-    }
-
-    DisposableEffect(Unit) {
-        @Suppress("deprecation")
-        onDispose {
-            val controller = WindowCompat.getInsetsController(window, window.decorView)
-            controller.show(WindowInsetsCompat.Type.systemBars())
-            window.decorView.systemUiVisibility = originalUiFlags
+            controller.systemBarsBehavior = originalSystemBarsBehavior
         }
     }
 
@@ -515,51 +543,88 @@ fun Content(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    val isVertical = LocalReaderStyle.current.writeMode.isVertical
+    val loopBackground = settingState.enableBackgroundImage && !settingState.isUsingFlipPage &&
+        settingState.backgroundImageDisplayMode == MenuOptions.ReaderBgImageDisplayModeOptions.Loop
+    var backgroundLength by remember { mutableIntStateOf(0) }
+    var phase by remember(loopBackground, isVertical) { mutableFloatStateOf(0f) }
+    val backgroundScroll = remember(loopBackground, isVertical) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                val distance = if (isVertical) consumed.x else consumed.y
+                if (loopBackground && backgroundLength > 0 && distance != 0f) {
+                    phase = ((phase + distance) % backgroundLength + backgroundLength) % backgroundLength
+                }
+                return Offset.Zero
+            }
+        }
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .nestedScroll(backgroundScroll)
+            .onSizeChanged { backgroundLength = if (isVertical) it.width else it.height }
+    ) {
+        if (settingState.enableBackgroundImage) {
+            val painter = rememberReaderBackgroundPainter(settingState)
+            val copies = if (loopBackground) 2 else 1
+            repeat(copies) { copy ->
+                Image(
+                    painter = painter,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val offset = if (loopBackground) phase - copy * backgroundLength else 0f
+                            if (isVertical) translationX = offset else translationY = offset
+                        },
+                )
+            }
+        }
         val isEnableIndicator =
             settingState.batteryIndicatorDisplayMode == "classic" ||
                     settingState.enableTimeIndicator ||
                     settingState.enableReadingChapterProgressIndicator ||
                     settingState.enableChapterTitleIndicator
 
-        Box(Modifier.fillMaxSize()) {
-            AnimatedContent(
-                readingScreenUiState.contentUiState,
-                label = "ContentAnimate"
-            ) { contentUiState ->
-                ContentComponent(
-                    uiState = contentUiState,
-                    settingState = settingState,
-                    paddingValues =
-                        if (settingState.autoPadding)
-                            PaddingValues(
-                                top = stableSafeTopDp,
-                                bottom = with(density) {
-                                    WindowInsets.safeContent.getBottom(density).toDp()
-                                } + if (isEnableIndicator) 40.dp else 0.dp,
-                                start = 16.dp,
-                                end = 16.dp
-                            )
-                        else PaddingValues(
-                            top = settingState.topPadding.dp,
-                            bottom = if (isEnableIndicator)
-                                (settingState.bottomPadding + 40).dp
-                            else settingState.bottomPadding.dp,
-                            start = settingState.leftPadding.dp,
-                            end = settingState.rightPadding.dp
-                        ),
-                    changeIsImmersive = onChangeIsImmersive,
-                    onClickPrevChapter = onClickPrevChapter,
-                    onClickNextChapter = onClickNextChapter,
-                    bookId = readingScreenUiState.bookId.orEmpty(),
-                    chapterTitleById = chapterTitleById,
-                    onClickChapterComments = onClickChapterComments
-                )
-            }
+        Box(
+            Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(stableInsets.only(WindowInsetsSides.Horizontal))
+        ) {
+            ChapterContent(
+                uiState = readingScreenUiState,
+                settingState = settingState,
+                paddingValues =
+                    if (settingState.autoPadding)
+                        PaddingValues(
+                            top = stableSafeTopDp,
+                            bottom = stableSafeBottomDp + if (isEnableIndicator) 40.dp else 0.dp,
+                            start = 16.dp,
+                            end = 16.dp
+                        )
+                    else PaddingValues(
+                        top = settingState.topPadding.dp,
+                        bottom = if (isEnableIndicator)
+                            (settingState.bottomPadding + 40).dp
+                        else settingState.bottomPadding.dp,
+                        start = settingState.leftPadding.dp,
+                        end = settingState.rightPadding.dp
+                    ),
+                changeIsImmersive = onChangeIsImmersive,
+                onClickPrevChapter = onClickPrevChapter,
+                onClickNextChapter = onClickNextChapter,
+                onReadingProgress = onReadingProgress,
+                onClickChapterComments = onClickChapterComments,
+            )
 
             AnimatedVisibility(
                 modifier = Modifier.align(Alignment.BottomCenter),
-                visible = isEnableIndicator,
+                visible = isEnableIndicator &&
+                    readingScreenUiState.currentChapterContent?.isOk == true &&
+                    readingScreenUiState.readingProgress != null,
                 enter = expandVertically(),
                 exit = shrinkVertically()
             ) {
@@ -581,16 +646,32 @@ fun Content(
                     enableBatteryIndicator = settingState.batteryIndicatorDisplayMode == "classic",
                     enableTimeIndicator = settingState.enableTimeIndicator,
                     enableChapterTitle = settingState.enableChapterTitleIndicator,
-                    chapterTitle = readingScreenUiState.contentUiState?.readingChapterContent
+                    chapterTitle = readingScreenUiState.currentChapterContent
                         ?.map { it.title }
                         ?.getOrElse { loadingChapterTitle }
                         ?: loadingChapterTitle,
                     enableReadingChapterProgressIndicator = settingState.enableReadingChapterProgressIndicator,
-                    readingChapterProgress = readingScreenUiState.contentUiState?.readingProgress
-                        ?: 0f,
+                    readingChapterProgress = readingScreenUiState.readingProgress ?: 0f,
                 )
             }
         }
+    }
+}
+
+/**
+ * 安全地收起底部弹窗：
+ * - 最多等待 [timeoutMillis]，动画因机型/系统动画设置异常而迟迟不结束时也不会一直挂起；
+ * - 被其它拖拽或动画打断(MutationInterruptedException)时不向外抛出，
+ *   保证调用方后续"移除弹窗 / 执行导航"的逻辑一定会执行。
+ * 若外层协程本身已被取消，则照常抛出取消异常。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+internal suspend fun SheetState.hideSafely(timeoutMillis: Long = 400L) {
+    try {
+        withTimeoutOrNull(timeoutMillis) { hide() }
+    } catch (e: CancellationException) {
+        currentCoroutineContext().ensureActive()
+        Log.w("ReaderScreen", "Bottom sheet hide animation was interrupted", e)
     }
 }
 
@@ -662,7 +743,9 @@ private fun TopBar(
 
 @Composable
 private fun BottomBar(
-    chapterContent: ChapterContentUiState?,
+    chapterContent: indi.dmzz_yyhyy.lightnovelreader.ui.book.reader.content.ChapterContentUiState?,
+    hasPrevChapter: Boolean,
+    hasNextChapter: Boolean,
     onClickPrevChapter: () -> Unit,
     onClickNextChapter: () -> Unit,
     onClickSettings: () -> Unit,
@@ -671,8 +754,6 @@ private fun BottomBar(
     onClickBookmark: () -> Unit,
     onClickWebView: (() -> Unit)?
 ) {
-    val hasPrevChapter = chapterContent?.hasPrevChapter() == true
-    val hasNextChapter = chapterContent?.hasNextChapter() == true
     BottomAppBar {
         Row(
             Modifier
@@ -706,7 +787,7 @@ private fun BottomBar(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val isBookmarked = bookmarkUiState.chapterId.isNotBlank() &&
-                    bookmarkUiState.chapterId.substringBefore('_') == chapterContent?.id?.substringBefore('_')
+                    bookmarkUiState.chapterId.substringBefore('_') == chapterContent?.id?.id?.substringBefore('_')
                 IconButton(
                     enabled = bookmarkUiState.isAvailable && chapterContent != null,
                     onClick = onClickBookmark
@@ -723,7 +804,7 @@ private fun BottomBar(
                     IconButton(onClick = onClickWebView) {
                         Icon(
                             painter = painterResource(R.drawable.open_in_new_24px),
-                            contentDescription = "webview"
+                            contentDescription = stringResource(R.string.action_webview)
                         )
                     }
                 }
@@ -777,6 +858,17 @@ fun Indicator(
     enableReadingChapterProgressIndicator: Boolean,
     readingChapterProgress: Float
 ) {
+    // 原先时间与电量只在 Indicator 重组时读取一次，停留在同一页(尤其是翻页模式)时
+    // 时钟会停在旧时间。这里每到整分钟刷新一次。
+    val now by produceState(initialValue = LocalTime.now(), enableTimeIndicator, enableBatteryIndicator) {
+        if (!enableTimeIndicator && !enableBatteryIndicator) return@produceState
+        while (true) {
+            val current = LocalTime.now()
+            value = current
+            val untilNextMinute = (60 - current.second) * 1000L - current.nano / 1_000_000
+            delay(untilNextMinute.coerceAtLeast(200L))
+        }
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -788,24 +880,30 @@ fun Indicator(
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (enableBatteryIndicator) {
-                val batteryManager =
-                    LocalContext.current.getSystemService(BATTERY_SERVICE) as BatteryManager
-                val batLevel: Int =
-                    batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-                RollingNumber(
-                    modifier = Modifier.align(Alignment.CenterVertically),
-                    number = batLevel,
-                    style = typography.bodyLarge,
-                    color = colorScheme.onSurfaceVariant,
-                    length = 3
-                )
-                Text(
-                    text = "%",
-                    style = typography.bodyLarge,
-                    fontWeight = FontWeight.W500,
-                    color = colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.width(4.dp))
+                val context = LocalContext.current
+                // getIntProperty 在不支持的设备上返回 Integer.MIN_VALUE，
+                // 直接交给 RollingNumber 会因 abs(Int.MIN_VALUE) 溢出而崩溃，这里只接受 0..100。
+                val batLevel: Int = remember(now) {
+                    val batteryManager = context.getSystemService(BATTERY_SERVICE) as? BatteryManager
+                    batteryManager?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                        ?.takeIf { it in 0..100 } ?: -1
+                }
+                if (batLevel >= 0) {
+                    RollingNumber(
+                        modifier = Modifier.align(Alignment.CenterVertically),
+                        number = batLevel,
+                        style = typography.bodyLarge,
+                        color = colorScheme.onSurfaceVariant,
+                        length = 3
+                    )
+                    Text(
+                        text = "%",
+                        style = typography.bodyLarge,
+                        fontWeight = FontWeight.W500,
+                        color = colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.width(4.dp))
+                }
                 Icon(
                     modifier = Modifier
                         .size(20.dp)
@@ -833,8 +931,8 @@ fun Indicator(
                     text = String.format(
                         Locale.US,
                         "%d:%02d",
-                        LocalTime.now().hour,
-                        LocalTime.now().minute
+                        now.hour,
+                        now.minute
                     ),
                     style = typography.bodyLarge.copy(
                         letterSpacing = 1.sp

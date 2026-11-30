@@ -1,8 +1,10 @@
 package indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.sync
 
+import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.LinovelibConstants
 import io.nightfish.lightnovelreader.api.book.BookVolumes
 import io.nightfish.lightnovelreader.api.book.ChapterInformation
 import io.nightfish.lightnovelreader.api.book.Volume
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -21,7 +23,7 @@ class LinovelibBookmarkMatcherTest {
             volumes = volumes
         )
 
-        assertEquals("12345", result?.id)
+        assertEquals("12345", result?.id?.id)
     }
 
     @Test
@@ -38,7 +40,7 @@ class LinovelibBookmarkMatcherTest {
             volumes = volumes
         )
 
-        assertEquals("257543", result?.id)
+        assertEquals("257543", result?.id?.id)
         assertEquals("插图", result?.title)
     }
 
@@ -54,7 +56,7 @@ class LinovelibBookmarkMatcherTest {
             volumes = volumes
         )
 
-        assertEquals("12345", result?.id)
+        assertEquals("12345", result?.id?.id)
         assertEquals("第一章", result?.title)
     }
 
@@ -63,10 +65,10 @@ class LinovelibBookmarkMatcherTest {
         val result = LinovelibBookmarkMatcher.resolve(
             remoteChapterId = "257543",
             remoteTitle = "插图",
-            volumes = BookVolumes("2734", emptyList())
+            volumes = BookVolumes(LinovelibConstants.bookIdentifier("2734"), emptyList())
         )
 
-        assertEquals("257543", result?.id)
+        assertEquals("257543", result?.id?.id)
         assertEquals("插图", result?.title)
     }
 
@@ -98,7 +100,7 @@ class LinovelibBookmarkMatcherTest {
             volumes = volumes
         )
 
-        assertEquals("1", result?.id)
+        assertEquals("1", result?.id?.id)
     }
 
     @Test
@@ -113,7 +115,7 @@ class LinovelibBookmarkMatcherTest {
             volumes = volumes
         )
 
-        assertEquals("1", result?.id)
+        assertEquals("1", result?.id?.id)
     }
 
     @Test
@@ -145,7 +147,7 @@ class LinovelibBookmarkMatcherTest {
             volumes = volumes
         )
 
-        assertEquals("2", result?.id)
+        assertEquals("2", result?.id?.id)
     }
 
     @Test
@@ -176,7 +178,7 @@ class LinovelibBookmarkMatcherTest {
             volumes = volumes
         )
 
-        assertEquals("1", result?.id)
+        assertEquals("1", result?.id?.id)
     }
 
     @Test
@@ -200,10 +202,12 @@ class LinovelibBookmarkMatcherTest {
         assertTrue(LinovelibBookmarkMatcher.matchesTitle("Afterword", "后记"))
     }
 
-    private fun bookVolumes(vararg volumes: Volume): BookVolumes = BookVolumes("1", volumes.toList())
+    private fun bookVolumes(vararg volumes: Volume): BookVolumes =
+        BookVolumes(LinovelibConstants.bookIdentifier("1"), volumes.toList())
 
     private fun volume(title: String, vararg chapters: ChapterInformation): Volume =
-        Volume(title, title, chapters.toList())
+        Volume(LinovelibConstants.SOURCE_ID.child(Identifier::Volume, title), title, chapters.toList())
 
-    private fun chapter(id: String, title: String): ChapterInformation = ChapterInformation(id, title)
+    private fun chapter(id: String, title: String): ChapterInformation =
+        ChapterInformation(LinovelibConstants.chapterIdentifier(id), title)
 }

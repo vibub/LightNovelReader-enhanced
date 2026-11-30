@@ -24,6 +24,8 @@ import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.FormattingRuleEnt
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.UserDataEntity
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.UserReadingDataEntity
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.VolumeEntity
+import indi.dmzz_yyhyy.lightnovelreader.utils.toLegacyCompatibleSourceId
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 
 class ExportOptionLocalData(
     private val bookBookInformationDao: BookInformationDao,
@@ -38,8 +40,10 @@ class ExportOptionLocalData(
     private val userReadingDataDao: UserReadingDataDao,
     private val userDataDao: UserDataDao,
     private val webDataSourceUserDataPathSet: Set<String>,
-    private val sourceId: Int? = null
+    source: Identifier.DataSource
 ) {
+    private val namespace = source.sourceNamespace
+    private val sourceId = source.toLegacyCompatibleSourceId()
     abstract class OptionSolver {
         var enable: Boolean = false
         abstract suspend fun solve()
@@ -64,16 +68,13 @@ class ExportOptionLocalData(
     val localBookCache = object : OptionSolver() {
         override suspend fun solve() {
             bookInformationEntities.addAll(
-                bookBookInformationDao.getAllEntities().filter(::belongsToSelectedSource)
+                bookBookInformationDao.getAllEntities(namespace)
             )
             volumeEntities.addAll(
-                bookVolumesDao.getAllVolumeEntities().filter(::belongsToSelectedSource)
+                bookVolumesDao.getAllVolumeEntities(namespace)
             )
             chapterContentEntities.addAll(
-                chapterContentDao.getAllEntities().filter { entity ->
-                    sourceId == null || entity.sourceId == sourceId ||
-                        entity.sourceId == ChapterContentEntity.LEGACY_SOURCE_ID
-                }
+                chapterContentDao.getAllEntities(namespace)
             )
             chapterDownloadEntities.addAll(
                 chapterDownloadDao.getAll().filter(::belongsToSelectedSource)
@@ -82,25 +83,25 @@ class ExportOptionLocalData(
                 downloadTaskDao.getAll().filter(::belongsToSelectedSource)
             )
             chapterInformationEntities.addAll(
-                bookVolumesDao.getAllChapterInformationEntities().filter(::belongsToSelectedSource)
+                bookVolumesDao.getAllChapterInformationEntities(namespace)
             )
         }
     }.also(options::add)
 
     val bookshelf = object : OptionSolver() {
         override suspend fun solve() {
-            bookshelfEntities.addAll(bookshelfDao.getAllBookshelves())
-            bookshelfBookMetadataEntities.addAll(bookshelfDao.getAllBookshelfBookEntities())
+            bookshelfEntities.addAll(bookshelfDao.getAllBookshelves(namespace))
+            bookshelfBookMetadataEntities.addAll(bookshelfDao.getAllBookshelfBookEntities(namespace))
         }
     }.also(options::add)
 
     val readingRecord = object : OptionSolver() {
         override suspend fun solve() {
-            bookRecordEntities.addAll(bookRecordDao.getAllBookRecords())
-            dailyCountEntities.addAll(dailyCountDao.getAll())
-            userReadingDataEntities.addAll(userReadingDataDao.getAll())
+            bookRecordEntities.addAll(bookRecordDao.getAllBookRecords(namespace))
+            dailyCountEntities.addAll(dailyCountDao.getAll(namespace))
+            userReadingDataEntities.addAll(userReadingDataDao.getAll(namespace))
             userDataEntities.addAll(userDataDao.getAllEntities().filter {
-                webDataSourceUserDataPathSet.contains(it.path)
+                it.id.namespace == namespace && it.id.id in webDataSourceUserDataPathSet
             })
         }
     }.also(options::add)
@@ -118,21 +119,9 @@ class ExportOptionLocalData(
         }
     }
 
-    private fun belongsToSelectedSource(entity: BookInformationEntity): Boolean =
-        sourceId == null || entity.sourceId == sourceId ||
-            entity.sourceId == BookInformationEntity.LEGACY_SOURCE_ID
-
-    private fun belongsToSelectedSource(entity: VolumeEntity): Boolean =
-        sourceId == null || entity.sourceId == sourceId ||
-            entity.sourceId == VolumeEntity.LEGACY_SOURCE_ID
-
-    private fun belongsToSelectedSource(entity: ChapterInformationEntity): Boolean =
-        sourceId == null || entity.sourceId == sourceId ||
-            entity.sourceId == ChapterInformationEntity.LEGACY_SOURCE_ID
-
     private fun belongsToSelectedSource(entity: ChapterDownloadEntity): Boolean =
-        sourceId == null || entity.sourceId == sourceId
+        entity.sourceId == sourceId
 
     private fun belongsToSelectedSource(entity: DownloadTaskEntity): Boolean =
-        sourceId == null || entity.sourceId == sourceId
+        entity.sourceId == sourceId
 }

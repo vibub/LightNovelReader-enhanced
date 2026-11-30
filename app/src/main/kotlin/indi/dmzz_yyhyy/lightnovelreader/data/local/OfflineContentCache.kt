@@ -6,6 +6,7 @@ import androidx.core.net.toUri
 import dagger.hilt.android.qualifiers.ApplicationContext
 import indi.dmzz_yyhyy.lightnovelreader.utils.ImageUtils
 import io.nightfish.lightnovelreader.api.book.BookInformation
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 import io.nightfish.lightnovelreader.api.book.ChapterContent
 import io.nightfish.lightnovelreader.api.content.component.data.ImageComponentData
 import kotlinx.coroutines.CancellationException
@@ -48,6 +49,12 @@ class OfflineContentCache @Inject constructor(
         get() = context.filesDir.resolve(ROOT_DIRECTORY)
 
     suspend fun cacheChapterContent(
+        bookId: Identifier.Book,
+        chapterContent: ChapterContent,
+        header: Map<String, String>
+    ): ChapterCacheResult = cacheChapterContent(cacheSourceId(bookId), bookId.id, chapterContent, header)
+
+    suspend fun cacheChapterContent(
         sourceId: Int,
         bookId: String,
         chapterContent: ChapterContent,
@@ -55,15 +62,12 @@ class OfflineContentCache @Inject constructor(
     ): ChapterCacheResult = withContext(Dispatchers.IO) {
         val components = chapterContent.content["components"] as? JsonArray
             ?: return@withContext ChapterCacheResult(chapterContent, 0, 0)
-        val imageCount = components.count { component ->
-            component is JsonObject &&
-                component["id"]?.jsonPrimitive?.content == ImageComponentData.id.toString()
-        }
+        val imageCount = components.count { it is JsonObject && it.isImageComponent() }
         if (imageCount == 0) {
             return@withContext ChapterCacheResult(chapterContent, 0, 0)
         }
 
-        val targetDirectory = chapterDirectory(sourceId, bookId, chapterContent.id)
+        val targetDirectory = chapterDirectory(sourceId, bookId, chapterContent.id.id)
         val temporaryDirectory = targetDirectory.parentFile!!.resolve(
             ".${targetDirectory.name}.${UUID.randomUUID()}"
         )
@@ -74,9 +78,7 @@ class OfflineContentCache @Inject constructor(
             val rewrittenComponents = buildJsonArray {
                 components.forEachIndexed { index, component ->
                     val componentObject = component as? JsonObject
-                    val isImage = componentObject?.get("id")?.jsonPrimitive?.content ==
-                        ImageComponentData.id.toString()
-                    if (!isImage) {
+                    if (componentObject == null || !componentObject.isImageComponent()) {
                         add(component)
                         return@forEachIndexed
                     }
@@ -168,6 +170,9 @@ class OfflineContentCache @Inject constructor(
         }
     }
 
+    suspend fun cacheBookInformation(information: BookInformation, header: Map<String, String>): BookInformation =
+        cacheBookInformation(cacheSourceId(information.id), information, header)
+
     suspend fun cacheBookInformation(
         sourceId: Int,
         information: BookInformation,
@@ -178,7 +183,7 @@ class OfflineContentCache @Inject constructor(
             return@withContext information
         }
 
-        val targetDirectory = bookDirectory(sourceId, information.id).apply { mkdirs() }
+        val targetDirectory = bookDirectory(sourceId, information.id.id).apply { mkdirs() }
         val existing = targetDirectory.listFiles()
             ?.firstOrNull {
                 it.isFile &&
@@ -215,15 +220,20 @@ class OfflineContentCache @Inject constructor(
         information.copy(coverUri = Uri.fromFile(targetFile))
     }
 
-    /** 返回当前书籍在各数据源目录下保存的封面和章节图片大小。 */
-    fun getBookCacheBytes(bookId: String): Long {
-        val bookHash = sha256(bookId)
-        return rootDirectory.listFiles()
-            ?.sumOf { sourceDirectory ->
-                directoryBytes(sourceDirectory.resolve(bookHash))
-            }
-            ?: 0L
+    /** 单独统计书源，避免不同站点相同原始书号的图片被重复统计。 */
+    fun getBookCacheBytes(bookId: Identifier.Book): Long =
+        directoryBytes(bookDirectory(cacheSourceId(bookId), bookId.id))
+
+    private fun cacheSourceId(bookId: Identifier.Book): Int = when (bookId.namespace) {
+        "lightnovelreader.Wenku8" -> -791439186
+        "lightnovelreader.Linovelib" -> -1488977864
+        else -> 31 * bookId.namespace.substringBeforeLast('.').hashCode() + bookId.namespace.substringAfterLast('.').hashCode()
     }
+
+    fun deleteChapterImages(bookId: Identifier.Book, chapterId: Identifier.Chapter) =
+        deleteChapterImages(cacheSourceId(bookId), bookId.id, chapterId.id)
+
+    fun deleteBookImages(bookId: Identifier.Book) = deleteBookImages(cacheSourceId(bookId), bookId.id)
 
     fun deleteChapterImages(sourceId: Int, bookId: String, chapterId: String) {
         chapterDirectory(sourceId, bookId, chapterId).deleteRecursively()
@@ -259,8 +269,8 @@ class OfflineContentCache @Inject constructor(
     }
 
     /** 将备份暂存目录中的资源安全、原子地复制到当前应用的 filesDir。 */
-    suspend fun restoreFiles(stagingDirectory: File): Boolean = withContext(Dispatchers.IO) {
-        if (!stagingDirectory.isDirectory) return@withContext true
+    suspend fun restoreFiles(stagingDirectory: File, commit: suspend () -> Unit = {}) = withContext(Dispatchers.IO) {
+        if (!stagingDirectory.isDirectory) return@withContext commit()
 
         data class RestoreFile(
             val source: File,
@@ -293,7 +303,7 @@ class OfflineContentCache @Inject constructor(
                         backup = backupDirectory.resolve(relative)
                     )
                 }
-            if (!valid) return@withContext false
+            check(valid) { "备份资源路径不安全" }
 
             // 先在 filesDir 之外准备完整副本，任何一个资源失败都不会留下半套文件。
             restoreFiles.forEach { file ->
@@ -316,7 +326,7 @@ class OfflineContentCache @Inject constructor(
                 )
                 file.prepared.copyTo(file.destination, overwrite = true)
             }
-            true
+            commit()
         } catch (throwable: Throwable) {
             committedFiles.asReversed().forEach { file ->
                 runCatching {
@@ -326,8 +336,7 @@ class OfflineContentCache @Inject constructor(
                         ?: file.destination.delete()
                 }
             }
-            if (throwable is CancellationException) throw throwable
-            false
+            throw throwable
         } finally {
             restoreDirectory.deleteRecursively()
             backupDirectory.deleteRecursively()
@@ -342,30 +351,29 @@ class OfflineContentCache @Inject constructor(
         val rewritten = buildJsonArray {
             components.forEach { component ->
                 val componentObject = component as? JsonObject
-                val data = componentObject?.get("data") as? JsonObject
-                val isImage = componentObject?.get("id")?.jsonPrimitive?.content ==
-                    ImageComponentData.id.toString()
-                val oldUri = data?.get("uri")?.jsonPrimitive?.content?.let(Uri::parse)
-                if (!isImage || data == null || oldUri == null) {
+                if (componentObject == null || !componentObject.isImageComponent()) {
                     add(component)
-                } else {
-                    add(
-                        JsonObject(
-                            componentObject + (
-                                "data" to JsonObject(
-                                    data + (
-                                    "uri" to JsonPrimitive(
-                                        rewriteImportedUri(oldUri, resourceUriMap).toString()
-                                    )
-                                )
-                                )
-                            )
-                        )
-                    )
+                    return@forEach
                 }
+                val data = componentObject["data"] as? JsonObject
+                val oldUri = (data?.get("uri") as? JsonPrimitive)?.content?.let(Uri::parse)
+                if (data == null || oldUri == null) {
+                    add(component)
+                    return@forEach
+                }
+                val newUri = rewriteImportedUri(oldUri, resourceUriMap)
+                val newData = JsonObject(data + ("uri" to JsonPrimitive(newUri.toString())))
+                add(JsonObject(componentObject + ("data" to newData)))
             }
         }
         return JsonObject(content + ("components" to rewritten))
+    }
+
+    private fun JsonObject.isImageComponent(): Boolean {
+        val id = (get("id") as? JsonPrimitive)?.content ?: return false
+        val image = ImageComponentData.id
+        // 兼容带类型、旧命名空间和裸名称三种历史表示，不匹配插件的同名组件。
+        return id == image.toString() || id == "${image.namespace}:${image.id}" || id == image.id
     }
 
     fun rewriteImportedUri(uri: Uri, resourceUriMap: Map<String, String> = emptyMap()): Uri {
@@ -375,7 +383,8 @@ class OfflineContentCache @Inject constructor(
         val marker = "$ROOT_DIRECTORY/"
         val rootIndex = path.indexOf(marker)
         if (rootIndex >= 0) {
-            return Uri.fromFile(context.filesDir.resolve(path.substring(rootIndex)))
+            val relative = path.substring(rootIndex)
+            if (isAllowedResourcePath(relative)) return Uri.fromFile(context.filesDir.resolve(relative))
         }
         USER_RESOURCE_NAMES.firstOrNull { name -> path.endsWith("/$name") }
             ?.let { return Uri.fromFile(context.filesDir.resolve(it)) }

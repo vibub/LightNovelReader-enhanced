@@ -1,7 +1,6 @@
 package indi.dmzz_yyhyy.lightnovelreader.data.content.component
 
 import android.content.Context
-import android.net.Uri
 import android.util.DisplayMetrics
 import android.view.View
 import androidx.compose.runtime.Composable
@@ -30,7 +29,12 @@ import indi.dmzz_yyhyy.lightnovelreader.ui.book.reader.content.componet.SimpleTe
 import indi.dmzz_yyhyy.lightnovelreader.ui.book.reader.content.componet.readerRubyTextStyle
 import indi.dmzz_yyhyy.lightnovelreader.utils.loadReaderFontFamilySafe
 import indi.dmzz_yyhyy.lightnovelreader.utils.rememberReaderFontFamily
-import io.nightfish.lightnovelreader.api.content.component.AbstractContentComponentRender
+import io.nightfish.lightnovelreader.api.content.component.WriteMode
+import io.nightfish.lightnovelreader.api.content.component.render.AbstractContentComponentRender
+import io.nightfish.lightnovelreader.api.userdata.UserData
+import indi.dmzz_yyhyy.lightnovelreader.ui.book.reader.content.componet.PreparedRubyText
+import indi.dmzz_yyhyy.lightnovelreader.ui.book.reader.content.componet.RubyTextEnvironment
+import indi.dmzz_yyhyy.lightnovelreader.ui.book.reader.content.componet.prepareRubyText
 import io.nightfish.lightnovelreader.api.content.component.AbstractDivisibleContentComponent
 import io.nightfish.lightnovelreader.api.content.component.SimpleTextComponentData
 import io.nightfish.lightnovelreader.api.content.component.SimpleTextStyleRange
@@ -39,19 +43,44 @@ import io.nightfish.lightnovelreader.api.ui.ReaderStyle
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import io.nightfish.lightnovelreader.api.ui.theme.AppTypography
-import io.nightfish.lightnovelreader.api.userdata.UriUserData
 import io.nightfish.lightnovelreader.api.userdata.UserDataPath
 import io.nightfish.lightnovelreader.api.userdata.UserDataRepositoryApi
 
 class SimpleTextComponentRender(
     private val userDataRepositoryApi: UserDataRepositoryApi,
     private val context: Context
-) : AbstractContentComponentRender<SimpleTextComponentData>() {
+) : AbstractContentComponentRender<SimpleTextComponentRender, SimpleTextComponentData>() {
     override val id = SimpleTextComponentData.id
 
+    internal fun bind(data: SimpleTextComponentData) = SimpleTextComponent(
+        data, userDataRepositoryApi, context, data.startsParagraph(), data.endsParagraph()
+    )
+
+    override suspend fun measure(
+        orientation: WriteMode,
+        context: Context,
+        density: Density,
+        crossSize: Int,
+        data: SimpleTextComponentData,
+    ): Int {
+        if (crossSize <= 0) return 0
+        if (orientation != WriteMode.Horizontal) return crossSize
+        val component = bind(data)
+        val style = component.readStyle()
+        val direction = if (context.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL) {
+            LayoutDirection.Rtl
+        } else LayoutDirection.Ltr
+        val environment = RubyTextEnvironment(
+            component.textStyle(style), density, direction, createFontFamilyResolver(context),
+            crossSize, style.paragraphSpacing(),
+        )
+        return component.prepare(environment).blocks.sumOf { it.height }
+    }
+
     @Composable
-    override fun Content(modifier: Modifier, data: SimpleTextComponentData) {
-        SimpleTextComponent(data, userDataRepositoryApi, context).Content(modifier)
+    override fun Content(modifier: Modifier, orientation: WriteMode, data: SimpleTextComponentData) {
+        val component = remember(data) { bind(data) }
+        component.Content(modifier)
     }
 }
 
@@ -63,10 +92,7 @@ class SimpleTextComponent(
     private val endsParagraph: Boolean = true
 ) : AbstractDivisibleContentComponent<SimpleTextComponent, SimpleTextComponentData>(data) {
 
-    val fontSizeUserData = userDataRepositoryApi.floatUserData(UserDataPath.Reader.FontSize.path)
-    val fontLineHeightUserData = userDataRepositoryApi.floatUserData(UserDataPath.Reader.LineHeight.path)
-    val fontWeightUserData = userDataRepositoryApi.floatUserData(UserDataPath.Reader.FontWeigh.path)
-    val fontFamilyUriUserData = userDataRepositoryApi.uriUserData(UserDataPath.Reader.FontUri.path)
+    val fontFamilyUriUserData = userDataRepositoryApi.userData(UserDataPath.Reader.FontUri)
     val textMeasurer by lazy {
         TextMeasurer(
             createFontFamilyResolver(context),
@@ -86,7 +112,10 @@ class SimpleTextComponent(
     internal val preparedText = PreparedTextContent(data, startsParagraph, endsParagraph)
 
     @Composable
-    override fun Content(modifier: Modifier) {
+    override fun Content(modifier: Modifier) = Content(modifier, null)
+
+    @Composable
+    internal fun Content(modifier: Modifier, preparedLayout: PreparedRubyText?) {
         val combinedStyle = LocalReaderStyle.current
         val color = readerContentTextColor(combinedStyle.textColor, combinedStyle.textDarkColor)
         val style = readerRubyTextStyle(
@@ -103,35 +132,46 @@ class SimpleTextComponent(
             styleRanges = data.styleRanges,
             paragraphs = preparedText.paragraphs,
             paragraphSpacing = combinedStyle.paragraphSpacing(),
-            preparedKey = preparedText.layoutKey
+            preparedKey = preparedText.layoutKey,
+            preparedLayout = preparedLayout,
         )
     }
 
-    override suspend fun split(
-        height: Int,
-        width: Int
-    ): List<SimpleTextComponent> {
-        val fontSize = fontSizeUserData.getOrDefault(16f)
-        val lineHeight = fontLineHeightUserData.getOrDefault(1.4f)
-        val fontWeigh = fontWeightUserData.getOrDefault(400f)
-        val readerStyle = ReaderStyle(
-            fontSize = fontSize.sp,
-            lineHeight = lineHeight.em,
-            fontWeight = FontWeight(fontWeigh.toInt()),
-            letterSpacing = userDataRepositoryApi.floatUserData(UserDataPath.Reader.LetterSpacing.path).getOrDefault(0.2f).sp,
-            spacingBeforeParagraph = userDataRepositoryApi.floatUserData(UserDataPath.Reader.SpacingBeforeParagraph.path).getOrDefault(0f).sp,
-            spacingAfterParagraph = userDataRepositoryApi.floatUserData(UserDataPath.Reader.SpacingAfterParagraph.path).getOrDefault(16f).sp,
-            textIndent = TextIndent(userDataRepositoryApi.floatUserData(UserDataPath.Reader.FirstLineTextIndent.path).getOrDefault(2f).em)
+    internal suspend fun readStyle(): ReaderStyle {
+        val defaults = ReaderStyle()
+        suspend fun value(path: UserDataPath<Float>, fallback: Float) =
+            userDataRepositoryApi.userData(path).getOrDefault(fallback)
+        return defaults.copy(
+            fontSize = value(UserDataPath.Reader.FontSize, defaults.fontSize.value).sp,
+            lineHeight = value(UserDataPath.Reader.LineHeight, defaults.lineHeight.value).em,
+            fontWeight = FontWeight(value(UserDataPath.Reader.FontWeigh, defaults.fontWeight.weight.toFloat()).toInt()),
+            letterSpacing = value(UserDataPath.Reader.LetterSpacing, defaults.letterSpacing.value).sp,
+            spacingBeforeParagraph = value(UserDataPath.Reader.SpacingBeforeParagraph, defaults.spacingBeforeParagraph.value).sp,
+            spacingAfterParagraph = value(UserDataPath.Reader.SpacingAfterParagraph, defaults.spacingAfterParagraph.value).sp,
+            textIndent = TextIndent(value(UserDataPath.Reader.FirstLineTextIndent, defaults.textIndent.firstLine.value).em),
+            fontUri = fontFamilyUriUserData.get(),
         )
-        val style = AppTypography.bodyMedium.copy(
-            fontSize = readerStyle.fontSize,
-            lineHeight = readerStyle.lineHeight,
-            letterSpacing = readerStyle.letterSpacing,
-            fontWeight = readerStyle.fontWeight,
-            fontFamily = readerFontFamily(fontFamilyUriUserData),
-            textIndent = readerStyle.textIndent
-        )
-        return split(height, width, style, readerStyle)
+    }
+
+    internal fun textStyle(readerStyle: ReaderStyle): TextStyle = AppTypography.bodyMedium.copy(
+        fontSize = readerStyle.fontSize,
+        lineHeight = readerStyle.lineHeight,
+        letterSpacing = readerStyle.letterSpacing,
+        fontWeight = readerStyle.fontWeight,
+        fontFamily = readerStyle.fontUri?.let(::loadReaderFontFamilySafe),
+        textIndent = readerStyle.textIndent,
+    )
+
+    internal suspend fun prepare(environment: RubyTextEnvironment): PreparedRubyText {
+        val coroutineContext = currentCoroutineContext()
+        return prepareRubyText(preparedText.layoutKey, environment, environment.newMeasurer()) {
+            coroutineContext.ensureActive()
+        }
+    }
+
+    override suspend fun split(height: Int, width: Int): List<SimpleTextComponent> {
+        val style = readStyle()
+        return split(height, width, textStyle(style), style)
     }
 
     suspend fun split(
@@ -148,23 +188,23 @@ class SimpleTextComponent(
             preparedText.text, data.styleRanges, preparedText.paragraphs,
             style, readerStyle.paragraphSpacing(), measurer, density, width
         ) { coroutineContext.ensureActive() }
-        val paragraphStarts = preparedText.paragraphs.filter { it.startsParagraph }.mapTo(mutableSetOf()) { it.start }
-        val paragraphEnds = preparedText.paragraphs.filter { it.endsParagraph }.mapTo(mutableSetOf()) { it.end }
-        return layout.pageRanges(height).mapNotNull { range ->
+        return splitPrepared(layout, height).map {
             coroutineContext.ensureActive()
-            data.slice(range).takeIf { it.text.isNotBlank() }?.let {
-                SimpleTextComponent(it, userDataRepositoryApi, context,
-                    startsParagraph = range.first in paragraphStarts,
-                    endsParagraph = range.last + 1 in paragraphEnds
-                )
-            }
+            SimpleTextComponent(it, userDataRepositoryApi, context, it.startsParagraph(), it.endsParagraph())
         }
     }
 
-    private suspend fun readerFontFamily(fontFamilyUriUserData: UriUserData): FontFamily? {
-        val uri = fontFamilyUriUserData.getOrDefault(Uri.EMPTY)
-        return loadReaderFontFamilySafe(uri)
+    internal fun splitPrepared(layout: RubyTextLayout, height: Int): List<SimpleTextComponentData> {
+        val paragraphStarts = preparedText.paragraphs.filter { it.startsParagraph }.mapTo(mutableSetOf()) { it.start }
+        val paragraphEnds = preparedText.paragraphs.filter { it.endsParagraph }.mapTo(mutableSetOf()) { it.end }
+        return layout.pageRanges(height).mapNotNull { range ->
+            data.slice(range).takeIf { it.text.isNotBlank() }?.withParagraphBoundaries(
+                starts = range.first in paragraphStarts,
+                ends = range.last + 1 in paragraphEnds,
+            )
+        }
     }
+
 
 }
 

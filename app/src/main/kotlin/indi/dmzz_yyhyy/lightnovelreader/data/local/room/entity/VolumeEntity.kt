@@ -2,33 +2,27 @@ package indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity
 
 import androidx.room.ColumnInfo
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.TypeConverters
+import indi.dmzz_yyhyy.lightnovelreader.data.local.backup.BackupGroup
+import indi.dmzz_yyhyy.lightnovelreader.data.local.backup.BackupTable
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.converter.ListConverter
-import kotlinx.serialization.Serializable
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 
-@Serializable
 @TypeConverters(ListConverter::class)
-@Entity(
-    tableName = "volume",
-    primaryKeys = ["source_id", "book_id", "volume_id"]
-)
+@Entity(tableName = "volume", primaryKeys = ["book_id", "volume_id"], indices = [Index("volume_id")])
+@BackupTable(BackupGroup.CACHE, "book_id", "book")
 data class VolumeEntity(
     @ColumnInfo(name = "book_id")
-    val bookId: String,
+    val bookId: Identifier.Book,
     @ColumnInfo(name = "volume_id")
-    val volumeId: String,
+    val volumeId: Identifier.Volume,
     @ColumnInfo(name = "volume_title")
     val volumeTitle: String,
     @ColumnInfo(name = "chapter_id_list")
-    val chapterIds: List<String>,
+    val chapterIds: List<Identifier.Chapter>,
     @ColumnInfo(name = "volume_index")
-    val index: Int,
-    @ColumnInfo(name = "source_id", defaultValue = "-1")
-    val sourceId: Int = LEGACY_SOURCE_ID
-): Mergeable<VolumeEntity> {
+    val index: Int
+) : Mergeable<VolumeEntity> {
     override fun merge(new: VolumeEntity): VolumeEntity = new
-
-    companion object {
-        const val LEGACY_SOURCE_ID = -1
-    }
 }

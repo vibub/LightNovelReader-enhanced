@@ -71,8 +71,8 @@
     <string name="import_merge">Merge</string>
     <string name="import_merge_desc">Merge into existing data</string>
     <string name="import_overwrite">Overwrite</string>
-    <string name="import_overwrite_desc">Clear all data, then import the selected data</string>
-    <string name="import_overwrite_warning">Choosing “Overwrite” will erase ALL local data, including bookshelves, reading history, cache, and settings, regardless of whether the imported file contains them. This action cannot be undone.</string>
+    <string name="import_overwrite_desc">Clear data for the sources included in the backup, then import</string>
+    <string name="import_overwrite_warning">Overwrite clears all data belonging to the sources included in the backup, including categories that were not exported, then imports the backup. Other sources are retained. Global settings and shared rules will be merged. This action cannot be undone.</string>
     <string name="import_overwrite_confirm">Confirm Overwrite</string>
     <string name="import_back">Back</string>
     <string name="import_in_progress_title">Importing…</string>
@@ -109,6 +109,10 @@
     <string name="reader_custom_font_load_failed">Failed to load custom font, reverted to default.</string>
     <string name="reader_custom_background_load_failed">Failed to load custom background, reverted to default.</string>
     <string name="reader_first_page">You are on the first page</string>
+    <string name="reader_write_mode">Writing Direction</string>
+    <string name="reader_write_mode_horizontal">Horizontal</string>
+    <string name="reader_write_mode_vertical_rtl">Vertical, right to left</string>
+    <string name="reader_write_mode_vertical_ltr">Vertical, left to right</string>
     <string name="reader_reached_top">You have reached the top</string>
     <string name="reader_last_page">You are on the last page</string>
     <string name="reader_reached_bottom">You have reached the bottom</string>
@@ -117,8 +121,9 @@
     <string name="font_file_error">The font file is invalid. Check it and try importing it again.</string>
     <string name="settings_data_source_pending_title">Switch to %s</string>
     <string name="settings_data_source_pending_desc">
-        The operation will clear cached data and restart the app. Your current data can be restored when switching back to "%s".
+        The app will restart. Your data for %s will be kept.
     </string>
+    <string name="settings_data_source_change_failed">Could not switch data sources. Try again.</string>
     <string name="plugin_invalid_title">Invalid plugin</string>
     <string name="plugin_invalid_desc">Unable to get plugin info; the plugin may be invalid or corrupted.</string>
     <string name="plugin_disabled">Unavailable</string>
@@ -132,6 +137,9 @@
     <string name="local_book_clear_confirm_content">If you continue, the selected content will be deleted and %1$s of storage space will be freed.\nYou can re-import or download the content later.\nThis action cannot be undone.</string>
     <string name="confirm_exit">Confirm Exit?</string>
     <string name="hint_unsaved_changes_will_be_lost">If you exit now, your unsaved changes will be lost.</string>
+    <string name="explore_scroll_for_more_empty">No matching results on this page. Scroll to load the next page.</string>
+    <string name="explore_scroll_for_more">Scroll to load the next page</string>
+    <string name="reading_stats_load_failed">Failed to load reading statistics.</string>
 
     <!-- Snackbar Hints -->
     <string name="cache_book_started">Caching started: %1$s</string>
@@ -409,7 +417,15 @@
     <string name="search_no_results">No Results Found</string>
     <string name="search_no_results_desc">Check your spelling or try a different keyword.</string>
     <string name="search_results_title">Search Results for "%1$s" (%2$d%3$s)</string>
-    <string name="search_history">Search History</string>
+    <string name="explore_search_hint">Search books</string>
+    <string name="explore_search_scope">Search scope</string>
+    <string name="explore_search_by_title">Search by title</string>
+    <string name="explore_search_by_author">Search by author</string>
+    <string name="explore_search_title_hint">Enter a book title</string>
+    <string name="explore_search_author_hint">Enter an author name</string>
+    <string name="explore_search_settings">Search settings</string>
+    <string name="explore_search_results">Results for “%1$s”</string>
+    <string name="explore_search_history">Search History</string>
     <string name="start_reading">Start Reading</string>
     <string name="continue_reading">Continue Reading</string>
     <string name="resume_last_reading">Resume Last Reading</string>
@@ -418,6 +434,9 @@
     <string name="book_completed">Completed</string>
     <string name="book_ongoing">Ongoing</string>
     <string name="initial_letter">Initial Letter</string>
+    <string name="explore_filter_title">Filters</string>
+    <string name="explore_filter_label">%1$s: %2$s</string>
+    <string name="explore_filter_selection_limit">Select up to %1$d options.</string>
     <string name="filter_by_initial_letter">Filter by Initial</string>
     <string name="filter_by_initial_letter_desc">Filter by the Pinyin initials of book titles</string>
     <string name="publishing_house">Publishing House</string>
@@ -477,8 +496,8 @@
     <string name="log_source">Log Source</string>
     <string name="log_clear">Clear Temporary Logs</string>
     <string name="log_clear_desc">These logs will also be removed when clearing app cache</string>
-    <string name="auto_scroll">Auto-scroll</string>
-    <string name="word_wrap">Word Wrap</string>
+    <string name="log_auto_scroll">Auto-scroll</string>
+    <string name="log_word_wrap">Word Wrap</string>
     <string name="log_shared">Shared Logs</string>
     <string name="log_crash">App Crash</string>
     <string name="log_empty_list">Empty log list</string>
@@ -489,46 +508,55 @@
     <string name="detail_info_updated_on">Updated on</string>
     <string name="detail_info_tags">Tags</string>
     <string name="detail_info_stats">Stats</string>
-    <string name="view_daily">Daily</string>
-    <string name="view_weekly">Weekly</string>
-    <string name="view_monthly">Monthly</string>
-    <string name="view_yearly">Yearly</string>
-    <string name="activity">Activity</string>
-    <string name="calendar">Calendar</string>
-    <string name="activity_first_read">Started</string>
+    <string name="stats_calendar">Calendar</string>
     <string name="activity_collections">Collected</string>
-    <string name="activity_finished">Finished</string>
-    <string name="activity_etc"> and %d more</string>
-    <string name="activity_reading_time">Reading Time</string>
-    <string name="activity_read">Read</string>
     <plurals name="n_books">
         <item quantity="one">%d book</item>
         <item quantity="other">%d books</item>
     </plurals>
-    <string name="time_distribution">Time Distribution</string>
-    <string name="reading_details">Reading Details</string>
-    <string name="to">to</string>
     <string name="ellipsis" translatable="false">…</string>
     <string name="heatmap_indicator_less">Less</string>
     <string name="heatmap_indicator_more">More (%d+)</string>
-    <string name="time_range">Seen</string>
-    <string name="first_seen">First - %s</string>
-    <string name="last_seen">Last - %s</string>
-    <string name="no_records">No Records</string>
-    <string name="total_record">Total Record</string>
-    <string name="reading_sessions">Reading Sessions</string>
-    <string name="reading_duration">Reading Duration</string>
-    <string name="reading_duration_unit">h %d min</string>
+    <string name="stats_no_records">No Records</string>
+    <string name="stats_reading_sessions">Reading Sessions</string>
     <string name="cached">Cached</string>
     <string name="cached_false">Not Cached</string>
-    <string name="others">Others</string>
-    <string name="unit_hour_clock">h</string>
     <string name="unit_hours">h&#160;</string>
     <string name="unit_minutes">m&#160;</string>
     <string name="unit_seconds">s</string>
-    <string name="detail_of_date">Reading time of %1$s</string>
-    <string name="week_label_format">W%d</string>
-    <string name="detail_of_week">Week %d reading time</string>
+    <string name="back_to_today">Back to today</string>
+    <string name="stats_day_title">Day</string>
+    <string name="stats_week_title">Week</string>
+    <string name="stats_month_title">Month</string>
+    <string name="stats_year_title">Year</string>
+    <string name="total">Total</string>
+    <string name="stats_trend">Trend</string>
+    <string name="stats_average_mark_text">avg.</string>
+    <string name="stats_average">Average</string>
+    <string name="stats_trend_change">Change</string>
+    <string name="duration_short_minutes">%dm</string>
+    <string name="duration_short_hours">%sh</string>
+    <string name="stats_no_records_day">No reading records for this day</string>
+    <string name="stats_no_records_yet">No reading records yet</string>
+    <plurals name="stats_n_reads">
+        <item quantity="one">%d read</item>
+        <item quantity="other">%d reads</item>
+    </plurals>
+    <plurals name="stats_n_days">
+        <item quantity="one">%d day</item>
+        <item quantity="other">%d days</item>
+    </plurals>
+    <string name="stats_total_reading_time">Total reading time</string>
+    <string name="stats_since_date">Since %s</string>
+    <string name="stats_average_all_days">Average (all days)</string>
+    <string name="stats_longest_day">Longest day</string>
+    <string name="stats_current_streak">Current streak</string>
+    <string name="stats_longest_streak">Longest streak</string>
+    <string name="stats_books_read">Books read</string>
+    <string name="stats_distribution">Distribution</string>
+    <string name="stats_by_hour">By hour</string>
+    <string name="stats_by_weekday">By weekday</string>
+    <string name="stats_most_read">Most read</string>
     <string name="book_rules">Book Rules</string>
     <string name="detail_info_stats_content">%1$s words\nTotal %2$d volumes, %3$d chapters</string>
     <string name="mark_all_read_desc">Mark all chapters of this book as read up to now. Subsequent updated chapters will not be affected.</string>
@@ -547,7 +575,7 @@
     <string name="rule_match">Match content</string>
     <string name="rule_replacement">Replace with</string>
     <string name="rule_is_regex">Use regex matching</string>
-    <string name="edit_rule">Edit Rule</string>
+    <string name="rule_edit">Edit Rule</string>
     <string name="text_field_required">This field is required.</string>
     <string name="load_failed">Failed to load</string>
     <string name="error_book_title">Unknown Content</string>

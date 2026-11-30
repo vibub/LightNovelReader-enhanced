@@ -1,208 +1,138 @@
 package indi.dmzz_yyhyy.lightnovelreader.ui.home.explore.expanded
 
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.github.michaelbull.result.Ok
+import com.github.michaelbull.result.mapError
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import indi.dmzz_yyhyy.lightnovelreader.R
-import indi.dmzz_yyhyy.lightnovelreader.data.book.BookRepository
 import indi.dmzz_yyhyy.lightnovelreader.data.bookshelf.BookshelfRepository
-import indi.dmzz_yyhyy.lightnovelreader.data.explore.ExploreBookSummaryProvider
 import indi.dmzz_yyhyy.lightnovelreader.data.explore.ExploreRepository
 import indi.dmzz_yyhyy.lightnovelreader.data.explore.ManagedExploreExpandedPageDataSource
 import indi.dmzz_yyhyy.lightnovelreader.data.text.TextProcessingRepository
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.explore.LinovelibFilterBrowserDataSource
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.explore.LinovelibFilterDocumentLoader
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.net.linovelibUserMessage
+import indi.dmzz_yyhyy.lightnovelreader.ui.home.explore.BookPager
+import io.nightfish.lightnovelreader.api.book.BookInformation
+import io.nightfish.lightnovelreader.api.web.OptionValues
 import io.nightfish.lightnovelreader.api.web.explore.ExploreExpandedPageDataSource
 import io.nightfish.lightnovelreader.api.web.explore.ExplorePageProvider
-import io.nightfish.lightnovelreader.api.web.explore.filter.Filter
-import io.nightfish.lightnovelreader.api.web.search.SearchResult
-import kotlinx.coroutines.Dispatchers
+import io.nightfish.lightnovelreader.api.web.explore.filter.FilterValues
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @HiltViewModel
 class ExpandedPageViewModel @Inject constructor(
-    private val exploreRepository: ExploreRepository,
-    private val bookshelfRepository: BookshelfRepository,
+    exploreRepository: ExploreRepository,
+    bookshelfRepository: BookshelfRepository,
     private val textProcessingRepository: TextProcessingRepository,
-    private val bookRepository: BookRepository,
     @param:ApplicationContext private val context: Context
 ) : ViewModel() {
-    private var expandedPageDataSource: ExploreExpandedPageDataSource? = null
-    private var exploreExpandedPageBookListCollectJob: Job? = null
-    private var pageMetadataJob: Job? = null
-    private var filterRequestJob: Job? = null
+    private val provider =
+        exploreRepository.explorePageProvider as? ExplorePageProvider.DefaultExplorePageProvider
+    private var dataSource: ExploreExpandedPageDataSource? = null
+    private var filtersJob: Job? = null
+    private var webRequestJob: Job? = null
     private var filterDocumentLoader: LinovelibFilterDocumentLoader? = null
-    private var lastExpandedPageDataSourceId: String = ""
-    private val _uiState = MutableExpandedPageUiState()
-    val uiState: ExpandedPageUiState = _uiState
+    private val pager = BookPager<Request>(viewModelScope) { request, cursor ->
+        request.dataSource.loadPage(cursor, request.filters).mapError { error ->
+            if (request.dataSource !is LinovelibFilterBrowserDataSource) error
+            else error.copy(
+                title = "",
+                message = error.throwable?.linovelibUserMessage(context.resources)
+                    ?: context.getString(R.string.load_failed)
+            )
+        }
+    }
+    internal val pageState = pager.state
+    internal var uiState by mutableStateOf(ExpandedPageUiState())
+        private set
 
     init {
         viewModelScope.launch {
-            bookshelfRepository.getAllBookshelfBookIdsFlow().collect { ids ->
-                _uiState.allBookshelfBookIds = ids.toList()
+            bookshelfRepository.getAllBookshelfBookIdsFlow().collect {
+                uiState = uiState.copy(bookshelfIds = it.toSet())
             }
         }
     }
 
-    fun init(expandedPageDataSourceId: String) {
-        if (exploreRepository.explorePageProvider !is ExplorePageProvider.DefaultExplorePageProvider) return
-        val explorePageProvider =
-            exploreRepository.explorePageProvider as ExplorePageProvider.DefaultExplorePageProvider
-        if (expandedPageDataSourceId == lastExpandedPageDataSourceId) return
-        lastExpandedPageDataSourceId = expandedPageDataSourceId
-
-        exploreExpandedPageBookListCollectJob?.cancel()
-        pageMetadataJob?.cancel()
-        expandedPageDataSource = explorePageProvider
-            .exploreExpandedPageDataSourceMap[expandedPageDataSourceId]
-            ?.also { dataSource ->
-                (dataSource as? ManagedExploreExpandedPageDataSource)?.reset()
-            }
-
-        _uiState.usesPullToLoadMore = expandedPageDataSource is LinovelibFilterBrowserDataSource
-        _uiState.hasNextPage = true
-        _uiState.filters.clear()
-        filterRequestJob?.cancel()
-        _uiState.linovelibFilterRequest = null
-        filterDocumentLoader = (expandedPageDataSource as? LinovelibFilterBrowserDataSource)
-            ?.filterDocumentLoader
-        filterRequestJob = filterDocumentLoader?.let { loader ->
-            viewModelScope.launch {
-                loader.requests.collect { _uiState.linovelibFilterRequest = it }
-            }
-        }
-        pageMetadataJob = viewModelScope.launch(Dispatchers.IO) {
-            expandedPageDataSource?.let { dataSource ->
-                _uiState.pageTitle = textProcessingRepository.processText { dataSource.title }
-                if (dataSource is ManagedExploreExpandedPageDataSource) {
-                    dataSource.filtersFlow.collect(::updateFilters)
-                } else {
-                    updateFilters(dataSource.filters)
+    internal fun open(id: String) {
+        val page = provider?.exploreExpandedPages?.get(id)
+        if (page === uiState.page) return
+        clearPage()
+        val source = page as? ExploreExpandedPageDataSource
+        dataSource = source
+        uiState = uiState.copy(page = page, filterDefinitions = source?.filters.orEmpty())
+        applyLocalFilters()
+        if (source is ManagedExploreExpandedPageDataSource) {
+            filtersJob = viewModelScope.launch {
+                source.filtersFlow.collect { definitions ->
+                    uiState = uiState.copy(filterDefinitions = definitions)
+                    applyLocalFilters()
                 }
             }
         }
-        loadBookResult(clearResults = true)
-    }
-
-    fun loadBookResult() {
-        loadBookResult(clearResults = true)
-    }
-
-    fun retry() {
-        loadBookResult(clearResults = false)
-    }
-
-    fun refreshCurrentResults() {
-        (expandedPageDataSource as? ManagedExploreExpandedPageDataSource)
-            ?.invalidateCurrentResultCache()
-        loadBookResult(clearResults = true, refreshing = true)
-    }
-
-    fun loadMore() {
-        val dataSource = expandedPageDataSource ?: return
-        if (_uiState.usesPullToLoadMore &&
-            (_uiState.bookList.isEmpty() || !_uiState.hasNextPage ||
-                _uiState.isInitialLoading || _uiState.isLoadingMore || _uiState.isRefreshing)
-        ) return
-        if (dataSource is ManagedExploreExpandedPageDataSource) {
-            if (dataSource.requestLoadMore()) {
-                _uiState.errorMessage = null
-                _uiState.isLoadingMore = true
+        filterDocumentLoader = (source as? LinovelibFilterBrowserDataSource)?.filterDocumentLoader
+        webRequestJob = filterDocumentLoader?.let { loader ->
+            viewModelScope.launch {
+                loader.requests.collect { uiState = uiState.copy(webRequest = it) }
             }
-        } else {
-            dataSource.loadMore()
         }
+        startPage()
     }
 
-    suspend fun acceptLinovelibFilterPage(requestId: Long, url: String, html: String): Boolean =
+    internal fun updateFilters(values: FilterValues) {
+        val previous = uiState.filters
+        if (previous == values) return
+        uiState = uiState.copy(filters = values)
+        applyLocalFilters()
+        if (values.dataSource != previous.dataSource) startPage()
+    }
+
+    internal fun refresh() {
+        (dataSource as? ManagedExploreExpandedPageDataSource)
+            ?.invalidateResultCache(uiState.filters.dataSource)
+        startPage()
+    }
+
+    internal suspend fun acceptLinovelibFilterPage(requestId: Long, url: String, html: String): Boolean =
         filterDocumentLoader?.acceptPage(requestId, url, html) == true
 
-    fun failLinovelibFilterRequest(requestId: Long, message: String) {
+    internal fun failLinovelibFilterRequest(requestId: Long, message: String) {
         filterDocumentLoader?.fail(requestId, message)
     }
 
-    fun clear() {
-        lastExpandedPageDataSourceId = ""
-        exploreExpandedPageBookListCollectJob?.cancel()
-        pageMetadataJob?.cancel()
-        filterRequestJob?.cancel()
+    internal fun clearPage() {
+        pager.clear()
+        filtersJob?.cancel()
+        webRequestJob?.cancel()
         filterDocumentLoader?.resetSession()
         filterDocumentLoader = null
-        _uiState.linovelibFilterRequest = null
-        expandedPageDataSource = null
+        dataSource = null
+        uiState = ExpandedPageUiState(bookshelfIds = uiState.bookshelfIds)
     }
 
-    private fun loadBookResult(
-        clearResults: Boolean,
-        refreshing: Boolean = false
-    ) {
-        if (clearResults) {
-            _uiState.bookList.clear()
-            _uiState.isEmptyResult = false
-            _uiState.hasNextPage = true
-            _uiState.resultVersion++
-        }
-        _uiState.errorMessage = null
-        _uiState.isInitialLoading = _uiState.bookList.isEmpty()
-        _uiState.isLoadingMore = _uiState.bookList.isNotEmpty()
-        _uiState.isRefreshing = refreshing
+    override fun onCleared() = clearPage()
 
-        exploreExpandedPageBookListCollectJob?.cancel()
-        exploreExpandedPageBookListCollectJob = viewModelScope.launch(Dispatchers.IO) {
-            expandedPageDataSource?.getResultFlow()?.collect { rawResult ->
-                when (rawResult) {
-                    is SearchResult.SingleBook -> addBook(rawResult.bookId)
-                    is SearchResult.MultipleBook -> addBook(rawResult.bookId)
-                    is SearchResult.Error -> {
-                        _uiState.errorMessage = rawResult.error.linovelibUserMessage(context.resources)
-                            ?: rawResult.error.message?.takeIf(String::isNotBlank)
-                            ?: context.getString(R.string.load_failed)
-                        finishLoading()
-                    }
-                    is SearchResult.Empty -> {
-                        _uiState.isEmptyResult = _uiState.bookList.isEmpty()
-                        finishLoading()
-                    }
-                    is SearchResult.End -> {
-                        _uiState.hasNextPage = (expandedPageDataSource as? ManagedExploreExpandedPageDataSource)
-                            ?.hasNextPage ?: false
-                        finishLoading()
-                    }
-                }
-            }
-        }
+    private fun applyLocalFilters() = pager.setLocalFilters(
+        uiState.filterDefinitions.map { it.predicate(uiState.filters.local) }
+    )
+
+    private fun startPage() {
+        val source = dataSource ?: return
+        pager.start(Request(source, uiState.filters.dataSource))
     }
 
-    private fun addBook(bookId: String) {
-        if (_uiState.bookList.none { it.first == bookId }) {
-            val summaryProvider = expandedPageDataSource as? ExploreBookSummaryProvider
-            val informationFlow = if (summaryProvider != null) {
-                val summary = summaryProvider.getBookSummary(bookId) ?: return
-                flowOf(Ok(summary))
-            } else {
-                bookRepository.getBookInformationFlow(bookId)
-            }
-            _uiState.bookList.add(bookId to informationFlow)
-        }
-        _uiState.isInitialLoading = false
-        _uiState.isEmptyResult = false
-    }
+    internal fun append() = pager.append()
+    internal fun retry() = pager.retry()
+    internal fun processBook(book: BookInformation) = textProcessingRepository.processBookInformation { book }
+    internal fun processTitle(title: String) = textProcessingRepository.processText { title }
 
-    private fun finishLoading() {
-        _uiState.isInitialLoading = false
-        _uiState.isLoadingMore = false
-        _uiState.isRefreshing = false
-    }
-
-    private fun updateFilters(filters: List<Filter<*>>) {
-        _uiState.filters.clear()
-        _uiState.filters.addAll(filters)
-    }
+    private data class Request(val dataSource: ExploreExpandedPageDataSource, val filters: OptionValues)
 }

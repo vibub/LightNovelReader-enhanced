@@ -1,5 +1,6 @@
 package indi.dmzz_yyhyy.lightnovelreader.data.book
 
+import android.content.Context
 import android.net.Uri
 import android.util.Log
 import androidx.work.ExistingWorkPolicy
@@ -13,7 +14,9 @@ import com.github.michaelbull.result.Result
 import com.github.michaelbull.result.map
 import com.github.michaelbull.result.onErr
 import com.github.michaelbull.result.onOk
+import dagger.hilt.android.qualifiers.ApplicationContext
 import indi.dmzz_yyhyy.lightnovelreader.BuildConfig
+import indi.dmzz_yyhyy.lightnovelreader.R
 import indi.dmzz_yyhyy.lightnovelreader.data.download.ChapterDownloadRepository
 import indi.dmzz_yyhyy.lightnovelreader.data.download.ChapterDownloadState
 import indi.dmzz_yyhyy.lightnovelreader.data.download.ChapterDownloadStatus
@@ -35,6 +38,7 @@ import io.nightfish.lightnovelreader.api.book.BookVolumes
 import io.nightfish.lightnovelreader.api.book.ChapterContent
 import io.nightfish.lightnovelreader.api.book.UserReadingData
 import io.nightfish.lightnovelreader.api.error.WebRequestError
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 import io.nightfish.lightnovelreader.api.web.WebDataSourcePriority
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -76,7 +80,7 @@ internal fun isUsableBookInformationData(
 
 internal fun isUsableBookInformation(bookInformation: BookInformation): Boolean =
     isUsableBookInformationData(
-        id = bookInformation.id,
+        id = bookInformation.id.id,
         title = bookInformation.title,
         hasCover = bookInformation.coverUri != Uri.EMPTY && bookInformation.coverUri.toString().isNotBlank(),
         subtitle = bookInformation.subtitle,
@@ -90,12 +94,12 @@ internal fun isUsableBookInformation(bookInformation: BookInformation): Boolean 
     )
 
 internal fun isUsableBookVolumes(bookVolumes: BookVolumes): Boolean =
-    bookVolumes.bookId.isNotBlank() && bookVolumes.volumes.any { volume ->
-        volume.chapters.any { chapter -> chapter.id.isNotBlank() }
+    bookVolumes.bookId.id.isNotBlank() && bookVolumes.volumes.any { volume ->
+        volume.chapters.any { chapter -> chapter.id.id.isNotBlank() }
     }
 
 internal fun isUsableChapterContent(chapterContent: ChapterContent): Boolean =
-    chapterContent.id.isNotBlank() &&
+    chapterContent.id.id.isNotBlank() &&
         (chapterContent.content["components"] as? JsonArray)?.isNotEmpty() == true
 
 internal fun <T, E> shouldEmitRemoteResult(
@@ -146,7 +150,8 @@ class BookRepository @Inject constructor(
     private val textProcessingRepository: TextProcessingRepository,
     private val downloadSettingsRepository: DownloadSettingsRepository,
     private val downloadTaskRepository: DownloadTaskRepository,
-    private val workManager: WorkManager
+    private val workManager: WorkManager,
+    @param:ApplicationContext private val context: Context
 ) : BookRepositoryApi {
     companion object {
         private const val TAG = "BookRepository"
@@ -159,24 +164,22 @@ class BookRepository @Inject constructor(
     private val webBookDataSource get() = webBookDataSourceProvider.value
 
     override fun getBookInformationFlow(
-        id: String,
+        id: Identifier.Book,
         priority: WebDataSourcePriority
     ): Flow<Result<BookInformation, WebRequestError>> = flow {
-        val dataSource = webBookDataSource
-        val sourceId = dataSource.id.toLegacyCompatibleSourceId()
-        val local = localBookDataSource.getBookInformation(sourceId, id)
+        val dataSource = findDataSourceForBook(id)
+        val local = localBookDataSource.getBookInformation(id)
             ?.takeIf(::isUsableBookInformation)
         local?.let { emit(Ok(it)) }
         if (BuildConfig.BENCHMARK && local != null) return@flow
-        val remote = dataSource.getBookInformation(id, priority)
+        val remote = (dataSource?.getBookInformation(id, priority) ?: unavailableDataSource(id))
             .onOk { remote ->
                 val cachedCover = local?.coverUri?.takeIf { uri ->
                     uri.scheme.equals("file", ignoreCase = true) &&
                         uri.path?.let(::File)?.isFile == true
                 }
                 localBookDataSource.updateBookInformation(
-                    sourceId = sourceId,
-                    info = cachedCover?.let { remote.copy(coverUri = it) } ?: remote
+                    cachedCover?.let { remote.copy(coverUri = it) } ?: remote
                 )
                 val bookshelfBookMetadata = bookshelfRepository.getBookshelfBookMetadata(remote.id) ?: return@onOk
                 if (bookshelfBookMetadata.lastUpdate.isBefore(remote.lastUpdated))
@@ -198,73 +201,38 @@ class BookRepository @Inject constructor(
         }
     }
 
-    /**
-     * 为下载管理器按任务保存的数据源加载书籍信息，避免切换当前数据源后显示错误书名。
-     * 目标数据源的详情、封面和本地回退均使用独立的 sourceId。
-     */
+    /** 仅向与书籍命名空间匹配的数据源发起请求。 */
+    internal fun findDataSourceForBook(bookId: Identifier.Book): ProxyWebBookDataSource? {
+        val current = webBookDataSource
+        if (bookId.namespace == current.id.sourceNamespace) return current
+        val source = webBookDataSourceManager.webDataSourceItems.firstOrNull {
+            it.id.sourceNamespace == bookId.namespace
+        } ?: return null
+        return webBookDataSourceManager.getWebDataSourceProvider(source.id)
+    }
+
+    /** 旧版下载任务存储站点原始 ID，由任务中的来源信息还原完整标识符。 */
+    internal fun downloadBookId(bookId: String, sourceKey: String?, sourceId: Int?): Identifier.Book {
+        val source = sourceKey?.takeIf(String::isNotBlank)?.let { runCatching { it.convertOldId() }.getOrNull() }
+            ?: sourceId?.let { webBookDataSourceManager.getWebDataSourceProvider(it)?.id }
+            ?: webBookDataSource.id.takeIf { sourceId == null || it.toLegacyCompatibleSourceId() == sourceId }
+        return Identifier.Book(source?.sourceNamespace ?: "legacy-download.$sourceId", bookId)
+    }
+
     fun getBookInformationFlowForSource(
         id: String,
         sourceKey: String,
         sourceId: Int? = null,
         priority: WebDataSourcePriority = WebDataSourcePriority.Default
-    ): Flow<Result<BookInformation, WebRequestError>> {
-        val dataSource = resolveWebBookDataSource(sourceKey, sourceId)
-        if (dataSource == null) {
-            return flow {
-                val resolvedSourceId = sourceId
-                    ?: sourceKey.convertOldId().toLegacyCompatibleSourceId()
-                localBookDataSource.getBookInformation(resolvedSourceId, id)
-                    ?.takeIf(::isUsableBookInformation)
-                    ?.let { emit(Ok(it)) }
-                    ?: emit(
-                        Err(
-                            WebRequestError(
-                                title = "数据源不可用",
-                                message = "无法加载数据源中的书籍 $id"
-                            )
-                        )
-                    )
-            }.map { result ->
-                result.map { textProcessingRepository.processBookInformation { it } }
-            }
-        }
-        if (dataSource.id == webBookDataSource.id) {
-            return getBookInformationFlow(id, priority)
-        }
-        return flow {
-            val targetSourceId = dataSource.id.toLegacyCompatibleSourceId()
-            val local = localBookDataSource.getBookInformation(targetSourceId, id)
-                ?.takeIf(::isUsableBookInformation)
-            val remote = try {
-                dataSource.getBookInformation(id, priority)
-            } catch (throwable: Throwable) {
-                if (throwable is CancellationException) throw throwable
-                Err(
-                    WebRequestError(
-                        title = "书籍加载失败",
-                        message = "无法获取书籍 $id",
-                        throwable = throwable
-                    )
-                )
-            }
-            remote.onOk { information ->
-                val cachedCover = local?.coverUri?.takeIf { uri ->
-                    uri.scheme.equals("file", ignoreCase = true) &&
-                        uri.path?.let(::File)?.isFile == true
-                }
-                localBookDataSource.updateBookInformation(
-                    sourceId = targetSourceId,
-                    info = cachedCover?.let { information.copy(coverUri = it) } ?: information
-                )
-            }
-            when {
-                remote.isOk -> emit(remote)
-                local != null -> emit(Ok(local))
-                else -> emit(remote)
-            }
-        }.map { result ->
-            result.map { textProcessingRepository.processBookInformation { it } }
-        }
+    ): Flow<Result<BookInformation, WebRequestError>> =
+        getBookInformationFlow(downloadBookId(id, sourceKey, sourceId), priority)
+
+    private fun unavailableDataSource(id: Identifier): Result<Nothing, WebRequestError> {
+        Log.w(TAG, "No registered data source for $id")
+        return Err(WebRequestError(
+            title = context.getString(R.string.load_failed),
+            message = context.getString(R.string.current_web_data_source_not_founded)
+        ))
     }
 
     private fun resolveWebBookDataSource(
@@ -273,14 +241,14 @@ class BookRepository @Inject constructor(
     ): ProxyWebBookDataSource? {
         val current = webBookDataSource
         val currentSourceId = current.id.toLegacyCompatibleSourceId()
-        val requested = sourceKey?.takeIf(String::isNotBlank)?.convertOldId()
+        val requested = sourceKey?.takeIf(String::isNotBlank)?.let { runCatching { it.convertOldId() }.getOrNull() }
         val dataSourceByKey = when {
             requested != null && requested == current.id -> current
             requested != null -> webBookDataSourceManager.getWebDataSourceProvider(requested)
             else -> null
         }
         val dataSource = when {
-            sourceId == null -> dataSourceByKey ?: current
+            sourceId == null -> if (requested == null) current else dataSourceByKey
             dataSourceByKey?.id?.toLegacyCompatibleSourceId() == sourceId -> dataSourceByKey
             sourceId == currentSourceId -> current
             else -> webBookDataSourceManager.getWebDataSourceProvider(sourceId)
@@ -289,21 +257,17 @@ class BookRepository @Inject constructor(
     }
 
     internal suspend fun getLocalBookshelfBookInformation(
-        ids: List<String>
-    ): Map<String, BookInformation> = localBookDataSource.getBookInformationByIds(
-        webBookDataSource.id.toLegacyCompatibleSourceId(),
-        ids
-    )
+        ids: List<Identifier.Book>
+    ): Map<Identifier.Book, BookInformation> = localBookDataSource.getBookInformationByIds(ids)
         .mapValues { (_, bookInformation) ->
             textProcessingRepository.processBookInformation { bookInformation }
         }
 
     internal fun getBookshelfBookInformationFlow(
-        id: String,
+        id: Identifier.Book,
         priority: WebDataSourcePriority = WebDataSourcePriority.Default
     ): Flow<Result<BookInformation, WebRequestError>> = flow {
-        val sourceId = webBookDataSource.id.toLegacyCompatibleSourceId()
-        val local = localBookDataSource.getBookInformation(sourceId, id)?.let { bookInformation ->
+        val local = localBookDataSource.getBookInformation(id)?.let { bookInformation ->
             textProcessingRepository.processBookInformation { bookInformation }
         }
         emitAll(
@@ -315,18 +279,17 @@ class BookRepository @Inject constructor(
     }
 
     override fun getBookVolumesFlow(
-        id: String,
+        id: Identifier.Book,
         priority: WebDataSourcePriority
     ): Flow<Result<BookVolumes, WebRequestError>> = flow {
-        val dataSource = webBookDataSource
-        val sourceId = dataSource.id.toLegacyCompatibleSourceId()
-        val local = localBookDataSource.getBookVolumes(sourceId, id)
+        val dataSource = findDataSourceForBook(id)
+        val local = localBookDataSource.getBookVolumes(id)
             ?.takeIf(::isUsableBookVolumes)
         local?.let { emit(Ok(it)) }
         if (BuildConfig.BENCHMARK && local != null) return@flow
-        val remote = dataSource.getBookVolumes(id, priority)
+        val remote = (dataSource?.getBookVolumes(id, priority) ?: unavailableDataSource(id))
             .onOk { remote ->
-                localBookDataSource.updateBookVolumes(sourceId, remote)
+                localBookDataSource.updateBookVolumes(remote)
             }.onErr {
                 Log.e(TAG, "Failed to request web data (title=${it.title}, message=${it.message})")
                 it.throwable?.printStackTrace()
@@ -339,20 +302,25 @@ class BookRepository @Inject constructor(
     }
 
     override fun getChapterContentFlow(
-        chapterId: String,
-        bookId: String,
+        chapterId: Identifier.Chapter,
+        bookId: Identifier.Book,
         priority: WebDataSourcePriority
     ): Flow<Result<ChapterContent, WebRequestError>> = flow {
-        val sourceId = webBookDataSource.id.toLegacyCompatibleSourceId()
-        chapterDownloadRepository.migrateLegacyCachedChapters(
-            sourceId = sourceId,
-            bookId = bookId,
-            chapterIds = listOf(chapterId)
-        )
-        val local = localBookDataSource.getChapterContent(sourceId, bookId, chapterId)
+        val dataSource = findDataSourceForBook(bookId)
+        val sourceId = dataSource?.id?.toLegacyCompatibleSourceId()
+        if (chapterId.namespace != bookId.namespace) {
+            emit(unavailableDataSource(bookId))
+            return@flow
+        }
+        chapterDownloadRepository.migrateLegacyCachedChapters(bookId, listOf(chapterId))
+        val local = localBookDataSource.getChapterContent(bookId, chapterId)
             ?.takeIf(::isUsableChapterContent)
         local?.let { emit(Ok(it)) }
         if (BuildConfig.BENCHMARK && local != null) return@flow
+        if (dataSource == null || sourceId == null) {
+            if (local == null) emit(unavailableDataSource(bookId))
+            return@flow
+        }
         if (local != null && chapterDownloadRepository.isOfflineReady(sourceId, bookId, chapterId)) {
             return@flow
         }
@@ -363,7 +331,7 @@ class BookRepository @Inject constructor(
         // 避免阅读器对无缓存章节永久显示加载。
         val remote = try {
             withTimeoutOrNull(CHAPTER_REMOTE_TIMEOUT) {
-                webBookDataSource.getChapterContent(chapterId, bookId, priority)
+                dataSource.getChapterContent(chapterId, bookId, priority)
             }
         } catch (throwable: Throwable) {
             if (throwable is CancellationException) throw throwable
@@ -381,7 +349,7 @@ class BookRepository @Inject constructor(
             )
         )
         remote.onOk {
-            localBookDataSource.updateChapterContent(sourceId, bookId, it)
+            localBookDataSource.updateChapterContent(bookId, it)
             markChapterRemoteFetched(sourceId, bookId, chapterId)
         }.onErr {
             Log.e(TAG, "Failed to request web data (title=${it.title}, message=${it.message})")
@@ -395,23 +363,21 @@ class BookRepository @Inject constructor(
     }
 
     override suspend fun preloadChapterContent(
-        chapterId: String,
-        bookId: String,
+        chapterId: Identifier.Chapter,
+        bookId: Identifier.Book,
         priority: WebDataSourcePriority
     ) {
-        val sourceId = webBookDataSource.id.toLegacyCompatibleSourceId()
-        chapterDownloadRepository.migrateLegacyCachedChapters(
-            sourceId = sourceId,
-            bookId = bookId,
-            chapterIds = listOf(chapterId)
-        )
-        val local = localBookDataSource.getChapterContent(sourceId, bookId, chapterId)
+        val dataSource = findDataSourceForBook(bookId) ?: return
+        if (chapterId.namespace != bookId.namespace) return
+        val sourceId = dataSource.id.toLegacyCompatibleSourceId()
+        chapterDownloadRepository.migrateLegacyCachedChapters(bookId, listOf(chapterId))
+        val local = localBookDataSource.getChapterContent(bookId, chapterId)
             ?.takeIf(::isUsableChapterContent)
         if (local != null) return
 
-        webBookDataSource.getChapterContent(chapterId, bookId, priority)
+        dataSource.getChapterContent(chapterId, bookId, priority)
             .onOk { remote ->
-                localBookDataSource.updateChapterContent(sourceId, bookId, remote)
+                localBookDataSource.updateChapterContent(bookId, remote)
                 markChapterRemoteFetched(sourceId, bookId, chapterId)
             }.onErr {
                 Log.e(TAG, "Failed to request web data (title=${it.title}, message=${it.message})")
@@ -419,14 +385,14 @@ class BookRepository @Inject constructor(
             }
     }
 
-    private fun markChapterRemoteFetched(sourceId: Int, bookId: String, chapterId: String) {
+    private fun markChapterRemoteFetched(sourceId: Int, bookId: Identifier.Book, chapterId: Identifier.Chapter) {
         synchronized(chapterRefreshLock) {
             recentChapterRemoteFetches[chapterRefreshKey(sourceId, bookId, chapterId)] =
                 System.currentTimeMillis()
         }
     }
 
-    private fun isChapterRecentlyFetched(sourceId: Int, bookId: String, chapterId: String): Boolean {
+    private fun isChapterRecentlyFetched(sourceId: Int, bookId: Identifier.Book, chapterId: Identifier.Chapter): Boolean {
         val now = System.currentTimeMillis()
         synchronized(chapterRefreshLock) {
             val iterator = recentChapterRemoteFetches.iterator()
@@ -442,20 +408,20 @@ class BookRepository @Inject constructor(
         }
     }
 
-    private fun chapterRefreshKey(sourceId: Int, bookId: String, chapterId: String): String =
+    private fun chapterRefreshKey(sourceId: Int, bookId: Identifier.Book, chapterId: Identifier.Chapter): String =
         "$sourceId/$bookId/$chapterId"
 
-    override suspend fun getUserReadingData(bookId: String): UserReadingData =
+    override suspend fun getUserReadingData(bookId: Identifier.Book): UserReadingData =
         localBookDataSource.getUserReadingData(bookId)
 
-    override fun getUserReadingDataFlow(bookId: String): Flow<UserReadingData> =
+    override fun getUserReadingDataFlow(bookId: Identifier.Book): Flow<UserReadingData> =
         localBookDataSource.getUserReadingDataFlow(bookId)
 
     override suspend fun getAllUserReadingData(): List<UserReadingData> =
         localBookDataSource.getAllUserReadingData()
 
     override suspend fun updateUserReadingData(
-        id: String,
+        id: Identifier.Book,
         update: (UserReadingData) -> UserReadingData
     ) {
         localBookDataSource.updateUserReadingData(id, update)
@@ -469,27 +435,23 @@ class BookRepository @Inject constructor(
             }
 
     suspend fun cacheBook(
-        bookId: String,
-        chapterIds: List<String>? = null,
+        bookId: Identifier.Book,
+        chapterIds: List<Identifier.Chapter>? = null,
         forceRefresh: Boolean = false,
         onTaskRegistered: (() -> Unit)? = null
     ): OneTimeWorkRequest? {
-        val sourceId = webBookDataSource.id.toLegacyCompatibleSourceId()
-        val localBookVolumes = localBookDataSource.getBookVolumes(sourceId, bookId)
+        val source = findDataSourceForBook(bookId) ?: return null
+        val sourceId = source.id.toLegacyCompatibleSourceId()
+        val localBookVolumes = localBookDataSource.getBookVolumes(bookId)
         val selectedChapterIds = chapterIds
-            ?.map(String::trim)
-            ?.filter(String::isNotBlank)
+            ?.filter { it.namespace == bookId.namespace }
             ?.distinct()
         val chaptersToQueue = selectedChapterIds ?: localBookVolumes
             ?.volumes
             ?.flatMap { it.chapters }
             ?.map { it.id }
         val queuedChapterIds = if (!chaptersToQueue.isNullOrEmpty()) {
-            chapterDownloadRepository.migrateLegacyCachedChapters(
-                sourceId = sourceId,
-                bookId = bookId,
-                chapterIds = chaptersToQueue
-            )
+            chapterDownloadRepository.migrateLegacyCachedChapters(bookId, chaptersToQueue)
             chapterDownloadRepository.queue(
                 sourceId = sourceId,
                 bookId = bookId,
@@ -503,8 +465,8 @@ class BookRepository @Inject constructor(
         if (queuedChapterIds.isEmpty() && !canDeferQueueToWorker) return null
 
         return enqueueCacheWork(
-            bookId = bookId,
-            sourceKey = webBookDataSource.id.toString(),
+            bookId = bookId.id,
+            sourceKey = source.id.toString(),
             sourceId = sourceId,
             queueAll = canDeferQueueToWorker,
             onTaskRegistered = onTaskRegistered
@@ -549,15 +511,16 @@ class BookRepository @Inject constructor(
             ?: webBookDataSource.id.toLegacyCompatibleSourceId()
         val actualSourceKey = dataSource?.id?.toString() ?: requestedSourceKey.orEmpty()
         val task = downloadTaskRepository.get(actualSourceId, bookId) ?: storedTask
+        val scopedBookId = downloadBookId(bookId, actualSourceKey, actualSourceId)
         val chapterIds = if (dataSource == null) emptyList() else {
-            localBookDataSource.getBookVolumes(actualSourceId, bookId)
+            localBookDataSource.getBookVolumes(scopedBookId)
                 ?.volumes
                 ?.flatMap { it.chapters }
-                ?.map { it.id }
+                ?.map { it.id.id }
                 .orEmpty()
         }
         if (chapterIds.isNotEmpty()) {
-            val states = chapterDownloadRepository.getStates(actualSourceId, bookId)
+            val states = chapterDownloadRepository.getStates(actualSourceId, scopedBookId)
             val retryIds = retryChapterIds(
                 chapterIds = chapterIds,
                 states = states,
@@ -566,8 +529,8 @@ class BookRepository @Inject constructor(
             if (retryIds.isNotEmpty()) {
                 chapterDownloadRepository.queue(
                     sourceId = actualSourceId,
-                    bookId = bookId,
-                    chapterIds = retryIds,
+                    bookId = scopedBookId,
+                    chapterIds = retryIds.map { Identifier.Chapter(scopedBookId.namespace, it) },
                     forceRefresh = true
                 )
             }
@@ -596,11 +559,12 @@ class BookRepository @Inject constructor(
             constraintsKey = settings.constraintsKey
         )
         onTaskRegistered?.invoke()
+        val workBookId = downloadBookId(bookId, sourceKey, sourceId)
         val workRequest = OneTimeWorkRequestBuilder<CacheBookWork>()
             .setConstraints(settings.constraints())
             .setInputData(
                 workDataOf(
-                    "bookId" to bookId,
+                    "bookId" to workBookId.toString(),
                     "sourceKey" to sourceKey,
                     "sourceId" to sourceId,
                     "queueAll" to queueAll
@@ -619,13 +583,23 @@ class BookRepository @Inject constructor(
         return workRequest
     }
 
-    override suspend fun getIsBookCached(bookId: String): Boolean {
-        val sourceId = webBookDataSource.id.toLegacyCompatibleSourceId()
-        val bookVolumes = localBookDataSource.getBookVolumes(sourceId, bookId) ?: return false
+    override suspend fun getIsBookCached(bookId: Identifier.Book): Boolean {
+        val sourceId = findDataSourceForBook(bookId)?.id?.toLegacyCompatibleSourceId() ?: return false
+        val bookVolumes = localBookDataSource.getBookVolumes(bookId) ?: return false
         val chapterIds = bookVolumes.volumes.flatMap { volume -> volume.chapters.map { it.id } }
         if (chapterIds.isEmpty()) return false
-        chapterDownloadRepository.migrateLegacyCachedChapters(sourceId, bookId, chapterIds)
+        chapterDownloadRepository.migrateLegacyCachedChapters(bookId, chapterIds)
         return chapterDownloadRepository.isBookFullyDownloaded(sourceId, bookId, chapterIds)
+    }
+
+    suspend fun clearCachedChapters(bookId: Identifier.Book, chapterIds: List<Identifier.Chapter>) {
+        val source = findDataSourceForBook(bookId) ?: return
+        clearCachedChapters(
+            bookId.id,
+            chapterIds.filter { it.namespace == bookId.namespace }.map { it.id },
+            source.id.toLegacyCompatibleSourceId(),
+            source.id.toString()
+        )
     }
 
     suspend fun pauseCachedBook(
@@ -676,11 +650,19 @@ class BookRepository @Inject constructor(
         val ids = chapterIds.map(String::trim).filter(String::isNotBlank).distinct()
         if (ids.isEmpty()) return
         val actualSourceId = resolveSourceId(sourceId, sourceKey)
-        localBookDataSource.deleteChapterContent(actualSourceId, bookId, ids)
+        val scopedBookId = downloadBookId(bookId, sourceKey, actualSourceId)
+        localBookDataSource.deleteChapterContent(
+            scopedBookId, ids.map { Identifier.Chapter(scopedBookId.namespace, it) }
+        )
         chapterDownloadRepository.clearChapters(actualSourceId, bookId, ids)
         ids.forEach { chapterId ->
             offlineContentCache.deleteChapterImages(actualSourceId, bookId, chapterId)
         }
+    }
+
+    suspend fun clearCachedBook(bookId: Identifier.Book) {
+        val source = findDataSourceForBook(bookId)?.id ?: return
+        clearCachedBook(bookId.id, source.toLegacyCompatibleSourceId(), source.toString())
     }
 
     suspend fun clearCachedBook(
@@ -692,10 +674,10 @@ class BookRepository @Inject constructor(
         val requestedSourceKey = sourceKey?.takeIf(String::isNotBlank)
             ?: task?.sourceKey?.takeIf(String::isNotBlank)
         val actualSourceId = resolveSourceId(sourceId, requestedSourceKey)
-        val chapterIds = localBookDataSource.getBookVolumes(actualSourceId, bookId)
+        val chapterIds = localBookDataSource.getBookVolumes(downloadBookId(bookId, requestedSourceKey, actualSourceId))
             ?.volumes
             ?.flatMap { it.chapters }
-            ?.map { it.id }
+            ?.map { it.id.id }
             .orEmpty()
         clearCachedChapters(
             bookId = bookId,

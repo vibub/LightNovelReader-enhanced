@@ -40,7 +40,7 @@ import androidx.compose.ui.unit.dp
 import indi.dmzz_yyhyy.lightnovelreader.R
 import indi.dmzz_yyhyy.lightnovelreader.data.book.get
 import indi.dmzz_yyhyy.lightnovelreader.ui.components.Cover
-import indi.dmzz_yyhyy.lightnovelreader.utils.dateFormatter
+import indi.dmzz_yyhyy.lightnovelreader.utils.formatDate
 import indi.dmzz_yyhyy.lightnovelreader.utils.withHaptic
 import io.nightfish.lightnovelreader.api.book.BookInformation
 import java.time.LocalDateTime
@@ -193,7 +193,7 @@ fun BookCardContent(
                         if (hasUpdateTime) {
                             TagChip(painterResource(R.drawable.update_24px))
                             Text(
-                                text = bookInformation.lastUpdated.format(dateFormatter()),
+                                text = formatDate(bookInformation.lastUpdated.toLocalDate()),
                                 style = typography.labelMedium.copy(color = colorScheme.secondary),
                                 maxLines = 1,
                                 overflow = TextOverflow.StartEllipsis,

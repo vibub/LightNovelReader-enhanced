@@ -66,6 +66,7 @@ import indi.dmzz_yyhyy.lightnovelreader.ui.components.rememberLoadingSkeletonShi
 import indi.dmzz_yyhyy.lightnovelreader.utils.bottomBarPadding
 import indi.dmzz_yyhyy.lightnovelreader.utils.bottomBarSpacer
 import indi.dmzz_yyhyy.lightnovelreader.utils.navigationBarSpacer
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 import io.nightfish.lightnovelreader.api.bookshelf.BookshelfSortType
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -200,7 +201,7 @@ internal fun BookshelfHomeContent(
             }
 
             val selectedBookIdSet = uiState.selectedBookIds.toHashSet()
-            val onLongPress: (String) -> Unit = { bookId ->
+            val onLongPress: (Identifier.Book) -> Unit = { bookId ->
                 if (!uiState.selectMode) {
                     uiState.onEnableSelectMode()
                 }
@@ -315,19 +316,19 @@ internal fun BookshelfHomeContent(
 
 private fun LazyListScope.bookshelfContent(
     dataSources: BookshelfHomeDataSources,
-    selectedBookIdSet: Set<String>,
+    selectedBookIdSet: Set<Identifier.Book>,
     titleHeight: Dp,
     isSelectMode: Boolean,
-    onClickBook: (String) -> Unit,
-    onBookSelect: (String) -> Unit,
-    onLongPress: (String) -> Unit,
-    updatedBookIds: List<String>,
+    onClickBook: (Identifier.Book) -> Unit,
+    onBookSelect: (Identifier.Book) -> Unit,
+    onLongPress: (Identifier.Book) -> Unit,
+    updatedBookIds: List<Identifier.Book>,
     updatedExpanded: Boolean,
     onToggleUpdateExpand: () -> Unit,
-    pinnedBookIds: List<String>,
+    pinnedBookIds: List<Identifier.Book>,
     pinnedExpanded: Boolean,
     onTogglePinnedExpand: () -> Unit,
-    allBookIds: List<String>,
+    allBookIds: List<Identifier.Book>,
     allExpanded: Boolean,
     onToggleAllExpand: () -> Unit
 ) {
@@ -440,14 +441,14 @@ private fun LazyListScope.bookshelfContent(
 
 @Composable
 private fun BookshelfBookCard(
-    id: String,
+    id: Identifier.Book,
     snapshotFlow: StateFlow<BookshelfCardSnapshot>,
     selected: Boolean,
     selectMode: Boolean,
     titleHeight: Dp,
-    onBookClick: (String) -> Unit,
-    onBookSelect: (String) -> Unit,
-    onLongPress: (String) -> Unit,
+    onBookClick: (Identifier.Book) -> Unit,
+    onBookSelect: (Identifier.Book) -> Unit,
+    onLongPress: (Identifier.Book) -> Unit,
 ) {
     val snapshot by snapshotFlow.collectAsStateWithLifecycle()
     val modifier = Modifier
@@ -543,14 +544,14 @@ private fun CollapseHeader(
 }
 
 internal data class BookSortSnapshot(
-    val id: String,
+    val id: Identifier.Book,
     val lastUpdated: LocalDateTime?,
     val titleSortKey: String,
     val wordCount: Int,
 )
 
 private fun createBookSortSnapshotsFlow(
-    bookIds: List<String>,
+    bookIds: List<Identifier.Book>,
     sortType: BookshelfSortType,
     dataSources: BookshelfHomeDataSources,
     locale: Locale,
@@ -588,18 +589,18 @@ private fun createBookSortSnapshotsFlow(
 }
 
 internal fun sortBookIds(
-    source: List<String>,
-    allBookIds: List<String>,
+    source: List<Identifier.Book>,
+    allBookIds: List<Identifier.Book>,
     sortType: BookshelfSortType,
     sortReversed: Boolean,
     bookSortSnapshots: List<BookSortSnapshot>,
-): List<String> {
+): List<Identifier.Book> {
     val stableIndexMap = allBookIds.withIndex().associate { it.value to it.index }
     val snapshotById = bookSortSnapshots.associateBy { it.id }
     val sorted = when (sortType) {
         BookshelfSortType.Default -> source.sortedBy { stableIndexMap[it] ?: Int.MAX_VALUE }
         BookshelfSortType.Latest -> source.sortedWith(
-            compareByDescending<String> { snapshotById[it]?.lastUpdated }
+            compareByDescending<Identifier.Book> { snapshotById[it]?.lastUpdated }
                 .thenBy { stableIndexMap[it] ?: Int.MAX_VALUE }
         )
         BookshelfSortType.Name -> {
@@ -621,7 +622,7 @@ internal fun sortBookIds(
             )
         }
         BookshelfSortType.WordCount -> source.sortedWith(
-            compareByDescending<String> { snapshotById[it]?.wordCount ?: 0 }
+            compareByDescending<Identifier.Book> { snapshotById[it]?.wordCount ?: 0 }
                 .thenBy { stableIndexMap[it] ?: Int.MAX_VALUE }
         )
     }

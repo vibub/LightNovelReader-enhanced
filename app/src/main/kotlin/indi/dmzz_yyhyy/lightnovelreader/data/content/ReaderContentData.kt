@@ -29,15 +29,16 @@ class RenderContentComponent(
     @Composable
     override fun Content(modifier: Modifier) {
         val data = this.data
+        val orientation = LocalReaderStyle.current.writeMode
         if (data is ParagraphComponentData) {
             androidx.compose.foundation.text.selection.SelectionContainer {
-                render.Component(modifier, data)
+                render.Component(modifier, orientation, data)
             }
         } else if (data is ImageComponentData) {
             val density = LocalDensity.current
             val spacing = LocalReaderStyle.current.paragraphSpacing().padding(density, true, true)
             // 只在显示时调整旧默认留白，不改缓存、正文坐标和书源自定义间距。
-            render.Component(modifier, data.copy(
+            render.Component(modifier, orientation, data.copy(
                 topPaddingDp = readerImagePaddingDp(
                     data.topPaddingDp, ImageComponentData.DEFAULT_TOP_PADDING_DP,
                     if (hasParagraphBefore) spacing.after else 0, density,
@@ -50,7 +51,7 @@ class RenderContentComponent(
                 )
             ))
         } else {
-            render.Component(modifier, data)
+            render.Component(modifier, orientation, data)
         }
     }
 

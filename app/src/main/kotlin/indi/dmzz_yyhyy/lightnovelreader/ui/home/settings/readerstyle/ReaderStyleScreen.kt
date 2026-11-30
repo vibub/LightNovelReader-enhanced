@@ -38,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,9 +66,8 @@ import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import indi.dmzz_yyhyy.lightnovelreader.R
 import indi.dmzz_yyhyy.lightnovelreader.ui.LocalAppTheme
+import indi.dmzz_yyhyy.lightnovelreader.ui.book.reader.ReaderWriteModeSetting
 import indi.dmzz_yyhyy.lightnovelreader.ui.book.reader.SettingState
-import io.nightfish.lightnovelreader.api.ui.components.SettingsMenuEntry
-import io.nightfish.lightnovelreader.api.ui.components.SettingsSliderEntry
 import indi.dmzz_yyhyy.lightnovelreader.ui.home.settings.SettingsCategory
 import indi.dmzz_yyhyy.lightnovelreader.ui.home.settings.data.MenuOptions
 import indi.dmzz_yyhyy.lightnovelreader.utils.KRAFT_PAPER_CACHE_KEY
@@ -79,6 +79,8 @@ import indi.dmzz_yyhyy.lightnovelreader.utils.readerTextColor
 import indi.dmzz_yyhyy.lightnovelreader.utils.rememberReaderBackgroundPainter
 import io.nightfish.lightnovelreader.api.ui.LocalReaderStyle
 import io.nightfish.lightnovelreader.api.ui.components.SettingsClickableEntry
+import io.nightfish.lightnovelreader.api.ui.components.SettingsMenuEntry
+import io.nightfish.lightnovelreader.api.ui.components.SettingsSliderEntry
 import io.nightfish.lightnovelreader.api.ui.components.SettingsSwitchEntry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -95,6 +97,7 @@ fun ReaderStyleScreen(
     onClickChangeBackgroundColor: () -> Unit
 ) {
     val context = LocalContext.current
+    val selectBackground = rememberBackgroundPicker(settingState, context)
     Column(
         modifier = Modifier.fillMaxSize()
     ) {
@@ -104,7 +107,7 @@ fun ReaderStyleScreen(
                 ReaderThemeSettingsList(settingState, onClickChangeBackgroundColor)
             }
             item {
-                BackgroundSettings(settingState, context)
+                BackgroundSettings(settingState, selectBackground)
             }
             item {
                 ReaderTextSettings(settingState, context, onClickChangeTextColor)
@@ -131,17 +134,22 @@ fun ReaderThemeSettingsList(
 
         LaunchedEffect(settingState.enableBackgroundImage) {
             val now = settingState.enableBackgroundImage
-            if (!lastEnabled && now) {
+            val justEnabled = !lastEnabled && now
+            lastEnabled = now
+            if (justEnabled) {
                 val loader = context.imageLoader
 
                 val key = KRAFT_PAPER_CACHE_KEY
 
                 val memHit = loader.memoryCache?.get(MemoryCache.Key(key)) != null
-                val diskHit = loader.diskCache?.openSnapshot(key)?.use { true } ?: false
+                // 磁盘缓存查询涉及文件 IO，不要放在主线程
+                val diskHit = withContext(Dispatchers.IO) {
+                    loader.diskCache?.openSnapshot(key)?.use { true } ?: false
+                }
 
                 if (!memHit && !diskHit) {
-                    snackbarHostState.showSnackbar(downloadingMessage)
-
+                    // 先开始下载再提示：showSnackbar 会一直挂起到提示消失(约 4 秒)，
+                    // 原先的顺序导致下载被推迟，且期间离开页面会取消协程，下载根本不会开始。
                     loader.enqueue(
                         ImageRequest.Builder(context)
                             .data(KRAFT_PAPER_URL)
@@ -152,9 +160,10 @@ fun ReaderThemeSettingsList(
                             .diskCacheKey(key)
                             .build()
                     )
+
+                    snackbarHostState.showSnackbar("正在下载纸张背景…")
                 }
             }
-            lastEnabled = now
         }
 
 
@@ -224,6 +233,10 @@ fun ReaderTextSettings(
     SettingsCategory(
         title = stringResource(R.string.text_settings),
     ) {
+        ReaderWriteModeSetting(
+            settingState = settingState,
+            modifier = Modifier.background(colorScheme.surfaceContainer),
+        )
         SettingsClickableEntry(
             modifier = Modifier.background(colorScheme.surfaceContainer),
             painter = painterResource(R.drawable.palette_24px),
@@ -251,7 +264,7 @@ fun ReaderTextSettings(
         )
 
         val fontPicker = rememberLauncherForActivityResult(
-            contract = ActivityResultContracts.GetContent()
+            contract = ActivityResultContracts.OpenDocument()
         ) { uri ->
             uri ?: return@rememberLauncherForActivityResult
             coroutineScope.launch(Dispatchers.IO) {
@@ -292,7 +305,7 @@ fun ReaderTextSettings(
                         Uri.EMPTY
                     )
 
-                    MenuOptions.SelectText.Customize -> fontPicker.launch("*/*")
+                    MenuOptions.SelectText.Customize -> fontPicker.launch(arrayOf("*/*"))
                 }
             }
         )
@@ -503,27 +516,25 @@ private fun deleteReplacedBackground(context: Context, uri: Uri, fileName: Strin
 }
 
 @Composable
-fun BackgroundSettings(settingState: SettingState, context: Context) {
+private fun rememberBackgroundPicker(settingState: SettingState, context: Context): (Boolean) -> Unit {
     val scope = rememberCoroutineScope()
-
-    val isCustomSelected = settingState.backgroundImageUri.toString().isNotBlank() ||
-            settingState.backgroundDarkImageUri.toString().isNotBlank()
-    var isDarkSelection by remember { mutableStateOf(false) }
+    var isDarkSelection by rememberSaveable { mutableStateOf(false) }
 
     val launcher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
+        contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         uri ?: return@rememberLauncherForActivityResult
+        val dark = isDarkSelection
         scope.launch {
             val fileName =
-                if (isDarkSelection) "readerDarkBackgroundImage" else "readerBackgroundImage"
+                if (dark) "readerDarkBackgroundImage" else "readerBackgroundImage"
             val replacedUri =
-                if (isDarkSelection) settingState.backgroundDarkImageUri
+                if (dark) settingState.backgroundDarkImageUri
                 else settingState.backgroundImageUri
             val file = saveBackgroundToLocal(context, uri, fileName) ?: return@launch
             val fileUri = file.toUri()
             withContext(Dispatchers.IO) {
-                if (isDarkSelection)
+                if (dark)
                     settingState.backgroundDarkImageUriUserData.set(fileUri)
                 else
                     settingState.backgroundImageUriUserData.set(fileUri)
@@ -531,6 +542,16 @@ fun BackgroundSettings(settingState: SettingState, context: Context) {
             }
         }
     }
+    return { dark ->
+        isDarkSelection = dark
+        launcher.launch(arrayOf("image/*"))
+    }
+}
+
+@Composable
+fun BackgroundSettings(settingState: SettingState, onSelectBackground: (isDark: Boolean) -> Unit) {
+    val isCustomSelected = settingState.backgroundImageUri.toString().isNotBlank() ||
+            settingState.backgroundDarkImageUri.toString().isNotBlank()
 
     if (!settingState.enableBackgroundImage) return
 
@@ -559,8 +580,7 @@ fun BackgroundSettings(settingState: SettingState, context: Context) {
                         uri = settingState.backgroundImageUri,
                         previewSize = 52.dp,
                         onClick = {
-                            isDarkSelection = false
-                            launcher.launch("image/*")
+                            onSelectBackground(false)
                         }
                     )
                     Spacer(Modifier.height(6.dp))
@@ -569,8 +589,7 @@ fun BackgroundSettings(settingState: SettingState, context: Context) {
                         uri = settingState.backgroundDarkImageUri,
                         previewSize = 52.dp,
                         onClick = {
-                            isDarkSelection = true
-                            launcher.launch("image/*")
+                            onSelectBackground(true)
                         }
                     )
                 }

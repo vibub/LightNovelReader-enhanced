@@ -39,6 +39,7 @@ import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.net.LinovelibRat
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.net.linovelibUserMessage
 import indi.dmzz_yyhyy.lightnovelreader.utils.convertOldId
 import indi.dmzz_yyhyy.lightnovelreader.utils.toLegacyCompatibleSourceId
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 import io.nightfish.lightnovelreader.api.book.BookVolumes
 import io.nightfish.lightnovelreader.api.book.ChapterContent
 import io.nightfish.lightnovelreader.api.web.WebDataSourcePriority
@@ -84,8 +85,10 @@ class CacheBookWork @AssistedInject constructor(
     )
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
-        val bookId = inputData.getString("bookId")?.trim().orEmpty()
-        if (bookId.isBlank()) return@withContext Result.failure()
+        val inputBookId = inputData.getString("bookId")?.trim().orEmpty()
+        if (inputBookId.isBlank()) return@withContext Result.failure()
+        val typedInput = runCatching { Identifier.parseAs<Identifier.Book>(inputBookId) }.getOrNull()
+        val bookId = typedInput?.id ?: inputBookId
 
         try {
         val currentDataSource = webBookDataSourceProvider.value
@@ -94,8 +97,10 @@ class CacheBookWork @AssistedInject constructor(
             ?.convertOldId()
         val expectedSourceId = inputData.getInt("sourceId", Int.MIN_VALUE)
         val webBookDataSource = when {
-            requestedSource == null || requestedSource == currentDataSource.id -> currentDataSource
-            else -> webBookDataSourceManager.getWebDataSourceProvider(requestedSource)
+            requestedSource == currentDataSource.id -> currentDataSource
+            requestedSource != null -> webBookDataSourceManager.getWebDataSourceProvider(requestedSource)
+            expectedSourceId != Int.MIN_VALUE -> webBookDataSourceManager.getWebDataSourceProvider(expectedSourceId)
+            else -> currentDataSource
         }
         if (webBookDataSource == null) {
             val missingSourceId = expectedSourceId.takeIf { it != Int.MIN_VALUE }
@@ -127,7 +132,9 @@ class CacheBookWork @AssistedInject constructor(
         ) {
             return@withContext Result.success()
         }
-        val bookVolumes = loadBookVolumes(bookId, webBookDataSource)
+        val scopedBookId = Identifier.Book(webBookDataSource.id.sourceNamespace, bookId)
+        if (typedInput != null && typedInput != scopedBookId) return@withContext Result.failure()
+        val bookVolumes = loadBookVolumes(scopedBookId, webBookDataSource)
             ?: return@withContext Result.retry()
         if (!isUsableBookVolumes(bookVolumes)) {
             downloadTaskRepository.markFailed(
@@ -139,15 +146,11 @@ class CacheBookWork @AssistedInject constructor(
             return@withContext Result.failure()
         }
 
-        localBookDataSource.updateBookVolumes(sourceId, bookVolumes)
+        localBookDataSource.updateBookVolumes(bookVolumes)
         val orderedChapters = bookVolumes.volumes.flatMap { it.chapters }
         val orderedChapterIds = orderedChapters.map { it.id }
-        chapterDownloadRepository.migrateLegacyCachedChapters(
-            sourceId = sourceId,
-            bookId = bookId,
-            chapterIds = orderedChapterIds
-        )
-        updateCachedChapterNavigation(sourceId, bookId, orderedChapters)
+        chapterDownloadRepository.migrateLegacyCachedChapters(scopedBookId, orderedChapterIds)
+        updateCachedChapterNavigation(scopedBookId, orderedChapters)
         chapterDownloadRepository.resetDownloading(sourceId, bookId)
         if (downloadTaskRepository.get(sourceId, bookId)?.state == DownloadTaskStatus.PAUSED.name) {
             return@withContext Result.success()
@@ -155,11 +158,11 @@ class CacheBookWork @AssistedInject constructor(
 
         var queuedChapterIds = chapterDownloadRepository.getQueuedChapterIds(sourceId, bookId)
         if (queuedChapterIds.isEmpty() && inputData.getBoolean("queueAll", false)) {
-            chapterDownloadRepository.queue(sourceId, bookId, orderedChapterIds)
+            chapterDownloadRepository.queue(sourceId, scopedBookId, orderedChapterIds)
             queuedChapterIds = chapterDownloadRepository.getQueuedChapterIds(sourceId, bookId)
         }
         val queuedSet = queuedChapterIds.toSet()
-        val chaptersToDownload = orderedChapters.filter { it.id in queuedSet }
+        val chaptersToDownload = orderedChapters.filter { it.id.id in queuedSet }
         if (chaptersToDownload.isEmpty()) {
             if (!inputData.getBoolean("queueAll", false) &&
                 downloadTaskRepository.get(sourceId, bookId) == null
@@ -167,7 +170,7 @@ class CacheBookWork @AssistedInject constructor(
                 return@withContext Result.success()
             }
             if (shouldStopTask(sourceId, bookId)) return@withContext Result.success()
-            cacheBookInformation(bookId, webBookDataSource)
+            cacheBookInformation(scopedBookId, webBookDataSource)
             downloadTaskRepository.markCompleted(
                 sourceId = sourceId,
                 bookId = bookId,
@@ -179,7 +182,7 @@ class CacheBookWork @AssistedInject constructor(
         val settings = downloadSettingsRepository.get()
         val downloadItem = MutableDownloadItem(
             type = DownloadType.CACHE,
-            bookId = bookId,
+            bookId = scopedBookId,
             bookInformationFlow = bookRepository.getBookInformationFlowForSource(
                 id = bookId,
                 sourceKey = sourceKey,
@@ -250,7 +253,7 @@ class CacheBookWork @AssistedInject constructor(
         for (chapterInformation in chaptersToDownload) {
             currentCoroutineContext().ensureActive()
             if (shouldStopTask(sourceId, bookId)) return@withContext Result.success()
-            if (!chapterDownloadRepository.isDownloadRequested(sourceId, bookId, chapterInformation.id)) {
+            if (!chapterDownloadRepository.isDownloadRequested(sourceId, bookId, chapterInformation.id.id)) {
                 skippedCount++
                 updateProgress(
                     sourceId = sourceId,
@@ -281,7 +284,7 @@ class CacheBookWork @AssistedInject constructor(
                     sourceKey = sourceKey,
                     waitingReason = message,
                     writtenBytes = writtenBytes,
-                    currentChapterId = chapterInformation.id,
+                    currentChapterId = chapterInformation.id.id,
                     currentChapterTitle = chapterInformation.title
                 )
                 downloadItem.progress = progress
@@ -291,7 +294,7 @@ class CacheBookWork @AssistedInject constructor(
                 )
             }
             if (shouldStopTask(sourceId, bookId)) return@withContext Result.success()
-            chapterDownloadRepository.markDownloading(sourceId, bookId, chapterInformation.id)
+            chapterDownloadRepository.markDownloading(sourceId, bookId, chapterInformation.id.id)
             downloadTaskRepository.updateProgress(
                 sourceId = sourceId,
                 bookId = bookId,
@@ -301,17 +304,17 @@ class CacheBookWork @AssistedInject constructor(
                 processed = completedCount + partialCount + failedCount + skippedCount,
                 sourceKey = sourceKey,
                 writtenBytes = writtenBytes,
-                currentChapterId = chapterInformation.id,
+                currentChapterId = chapterInformation.id.id,
                 currentChapterTitle = chapterInformation.title
             )
             val fetchResult = fetchChapterContent(
                 chapterId = chapterInformation.id,
-                bookId = bookId,
+                bookId = scopedBookId,
                 sourceId = sourceId,
                 dataSource = webBookDataSource
             )
             if (shouldStopTask(sourceId, bookId)) return@withContext Result.success()
-            if (!chapterDownloadRepository.isDownloadRequested(sourceId, bookId, chapterInformation.id)) {
+            if (!chapterDownloadRepository.isDownloadRequested(sourceId, bookId, chapterInformation.id.id)) {
                 skippedCount++
                 continue
             }
@@ -338,7 +341,7 @@ class CacheBookWork @AssistedInject constructor(
                         sourceKey = sourceKey,
                         waitingReason = message,
                         writtenBytes = writtenBytes,
-                        currentChapterId = chapterInformation.id,
+                        currentChapterId = chapterInformation.id.id,
                         currentChapterTitle = chapterInformation.title
                     )
                     downloadItem.progress = progress
@@ -346,16 +349,12 @@ class CacheBookWork @AssistedInject constructor(
                     return@withContext Result.failure(workDataOf("bookId" to bookId, "error" to message))
                 }
                 lastErrorMessage = fetchResult.errorMessage.takeIf(String::isNotBlank)
-                val existing = localBookDataSource.getChapterContent(
-                    sourceId,
-                    bookId,
-                    chapterInformation.id
-                )
+                val existing = localBookDataSource.getChapterContent(scopedBookId, chapterInformation.id)
                 if (existing != null && isUsableChapterContent(existing)) {
                     chapterDownloadRepository.markPartial(
                         sourceId,
                         bookId,
-                        chapterInformation.id,
+                        chapterInformation.id.id,
                         fetchResult.errorMessage
                     )
                     partialCount++
@@ -363,7 +362,7 @@ class CacheBookWork @AssistedInject constructor(
                     chapterDownloadRepository.markFailed(
                         sourceId,
                         bookId,
-                        chapterInformation.id,
+                        chapterInformation.id.id,
                         fetchResult.errorMessage
                     )
                     failedCount++
@@ -397,19 +396,19 @@ class CacheBookWork @AssistedInject constructor(
                 header = webBookDataSource.imageHeader
             )
             if (shouldStopTask(sourceId, bookId)) {
-                offlineContentCache.deleteChapterImages(sourceId, bookId, chapterInformation.id)
+                offlineContentCache.deleteChapterImages(sourceId, bookId, chapterInformation.id.id)
                 return@withContext Result.success()
             }
-            if (!chapterDownloadRepository.isDownloadRequested(sourceId, bookId, chapterInformation.id)) {
-                offlineContentCache.deleteChapterImages(sourceId, bookId, chapterInformation.id)
+            if (!chapterDownloadRepository.isDownloadRequested(sourceId, bookId, chapterInformation.id.id)) {
+                offlineContentCache.deleteChapterImages(sourceId, bookId, chapterInformation.id.id)
                 skippedCount++
                 continue
             }
-            localBookDataSource.updateChapterContent(sourceId, bookId, cacheResult.content)
+            localBookDataSource.updateChapterContent(scopedBookId, cacheResult.content)
             storageUsageRepository.invalidateSnapshot()
             writtenBytes += cacheResult.bytesWritten + cacheResult.content.toString().encodeToByteArray().size
             if (cacheResult.isComplete) {
-                chapterDownloadRepository.markCompleted(sourceId, bookId, chapterInformation.id)
+                chapterDownloadRepository.markCompleted(sourceId, bookId, chapterInformation.id.id)
                 completedCount++
             } else {
                 val message = "图片下载失败 ${cacheResult.failedImageCount}/${cacheResult.imageCount}"
@@ -417,7 +416,7 @@ class CacheBookWork @AssistedInject constructor(
                 chapterDownloadRepository.markPartial(
                     sourceId = sourceId,
                     bookId = bookId,
-                    chapterId = chapterInformation.id,
+                    chapterId = chapterInformation.id.id,
                     message = message
                 )
                 partialCount++
@@ -445,7 +444,7 @@ class CacheBookWork @AssistedInject constructor(
         val hasCancelledChapters = skippedCount > 0
         val isSuccessful = failedCount == 0 && partialCount == 0 && !hasCancelledChapters
         if (isSuccessful) {
-            cacheBookInformation(bookId, webBookDataSource)
+            cacheBookInformation(scopedBookId, webBookDataSource)
             storageUsageRepository.invalidateSnapshot()
             downloadItem.progress = 1f
             downloadItem.writtenBytes = writtenBytes
@@ -481,7 +480,7 @@ class CacheBookWork @AssistedInject constructor(
             downloadItem.errorMessage = null
             downloadItem.state = DownloadItemState.PAUSED
         } else {
-            cacheBookInformation(bookId, webBookDataSource)
+            cacheBookInformation(scopedBookId, webBookDataSource)
             storageUsageRepository.invalidateSnapshot()
             val message = buildString {
                 append("部分章节需要重试")
@@ -560,7 +559,7 @@ class CacheBookWork @AssistedInject constructor(
     }
 
     private suspend fun loadBookVolumes(
-        bookId: String,
+        bookId: Identifier.Book,
         dataSource: PriorityWebBookDataSource
     ): BookVolumes? {
         val remote = try {
@@ -573,13 +572,12 @@ class CacheBookWork @AssistedInject constructor(
             null
         }
         remote?.component1()?.takeIf(::isUsableBookVolumes)?.let { return it }
-        val sourceId = dataSource.id.toLegacyCompatibleSourceId()
-        return localBookDataSource.getBookVolumes(sourceId, bookId)?.takeIf(::isUsableBookVolumes)
+        return localBookDataSource.getBookVolumes(bookId)?.takeIf(::isUsableBookVolumes)
     }
 
     private suspend fun fetchChapterContent(
-        chapterId: String,
-        bookId: String,
+        chapterId: Identifier.Chapter,
+        bookId: Identifier.Book,
         sourceId: Int,
         dataSource: PriorityWebBookDataSource
     ): ChapterFetchResult {
@@ -612,7 +610,7 @@ class CacheBookWork @AssistedInject constructor(
                 LinovelibRateLimiter.remainingCooldownMillis() > 0
             ) return ChapterFetchResult(null, lastError)
             if (attempt + 1 < MAX_CHAPTER_ATTEMPTS) {
-                if (shouldStopTask(sourceId, bookId)) {
+                if (shouldStopTask(sourceId, bookId.id)) {
                     return ChapterFetchResult(null, "下载任务已暂停")
                 }
                 delay(min(8_000L, 1_000L shl attempt).milliseconds)
@@ -622,21 +620,15 @@ class CacheBookWork @AssistedInject constructor(
     }
 
     private suspend fun updateCachedChapterNavigation(
-        sourceId: Int,
-        bookId: String,
+        bookId: Identifier.Book,
         orderedChapters: List<io.nightfish.lightnovelreader.api.book.ChapterInformation>
     ) {
         orderedChapters.forEachIndexed { index, chapterInformation ->
-            val cached = localBookDataSource.getExactChapterContent(
-                sourceId,
-                bookId,
-                chapterInformation.id
-            ) ?: return@forEachIndexed
+            val cached = localBookDataSource.getExactChapterContent(bookId, chapterInformation.id) ?: return@forEachIndexed
             val previousId = orderedChapters.getOrNull(index - 1)?.id
             val nextId = orderedChapters.getOrNull(index + 1)?.id
             if (cached.prevChapter != previousId || cached.nextChapter != nextId) {
                 localBookDataSource.updateChapterContent(
-                    sourceId,
                     bookId,
                     cached.copy(prevChapter = previousId, nextChapter = nextId)
                 )
@@ -645,7 +637,7 @@ class CacheBookWork @AssistedInject constructor(
     }
 
     private suspend fun cacheBookInformation(
-        bookId: String,
+        bookId: Identifier.Book,
         dataSource: PriorityWebBookDataSource
     ) {
         val result = try {
@@ -660,10 +652,7 @@ class CacheBookWork @AssistedInject constructor(
             information = information,
             header = dataSource.imageHeader
         )
-        localBookDataSource.updateBookInformation(
-            sourceId = dataSource.id.toLegacyCompatibleSourceId(),
-            info = cachedInformation
-        )
+        localBookDataSource.updateBookInformation(cachedInformation)
     }
 
     private suspend fun updateProgress(

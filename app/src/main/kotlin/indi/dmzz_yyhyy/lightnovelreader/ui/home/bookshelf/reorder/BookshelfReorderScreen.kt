@@ -1,5 +1,6 @@
 package indi.dmzz_yyhyy.lightnovelreader.ui.home.bookshelf.reorder
 
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -61,10 +62,10 @@ import sh.calvin.reorderable.rememberReorderableLazyListState
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BookshelfReorderBooksScreen(
-    bookshelfId: Int,
+    bookshelfId: Identifier.Bookshelf,
     uiState: BookshelfHomeUiState,
     dataSources: BookshelfHomeDataSources,
-    prepare: (Int) -> Unit,
+    prepare: (Identifier.Bookshelf) -> Unit,
     onExit: () -> Unit,
     moveBook: (Int, Int) -> Unit,
     onClickBack: () -> Unit,
@@ -98,11 +99,11 @@ fun BookshelfReorderBooksScreen(
 fun BookshelfReorderBookshelvesScreen(
     uiState: BookshelfHomeUiState,
     prepare: () -> Unit,
-    onExit: (List<Int>) -> Unit,
+    onExit: (List<Identifier.Bookshelf>) -> Unit,
     onClickBack: () -> Unit,
-    onClickEditBookshelf: (Int) -> Unit
+    onClickEditBookshelf: (Identifier.Bookshelf) -> Unit
 ) {
-    var reorderedBookshelfIds by rememberSaveable { mutableStateOf(emptyList<Int>()) }
+    var reorderedBookshelfIds by rememberSaveable { mutableStateOf(emptyList<Identifier.Bookshelf>()) }
 
     BackHandler {
         onExit(reorderedBookshelfIds)
@@ -145,7 +146,7 @@ fun BookshelfReorderBookshelvesScreen(
 
 @Composable
 fun BookshelfReorderContent(
-    reorderBooks: List<String>,
+    reorderBooks: List<Identifier.Book>,
     dataSources: BookshelfHomeDataSources,
     nestedScrollConnection: NestedScrollConnection,
     moveBook: (Int, Int) -> Unit,
@@ -240,7 +241,7 @@ fun BookshelfReorderContent(
                                 ) {
                                     Icon(
                                         painter = painterResource(R.drawable.drag_indicator_24px),
-                                        contentDescription = stringResource(R.string.bookshelf_adjust_order),
+                                        contentDescription = "drag",
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
@@ -277,11 +278,11 @@ fun BookshelfReorderContent(
 
 @Composable
 fun BookshelfListReorderContent(
-    reorderBookshelfIds: List<Int>,
+    reorderBookshelfIds: List<Identifier.Bookshelf>,
     bookshelfList: List<BookshelfUiState>,
     nestedScrollConnection: NestedScrollConnection,
     moveBookshelf: (Int, Int) -> Unit,
-    onClickEditBookshelf: (Int) -> Unit
+    onClickEditBookshelf: (Identifier.Bookshelf) -> Unit
 ) {
     val hapticFeedback = LocalHapticFeedback.current
     val bookshelfMap = bookshelfList.associateBy { it.id }
@@ -352,7 +353,7 @@ fun BookshelfListReorderContent(
                         ) {
                             Icon(
                                 painter = painterResource(R.drawable.edit_square_24px),
-                                contentDescription = stringResource(R.string.bookshelf_adjust_bookshelf_order),
+                                contentDescription = "edit",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -369,7 +370,7 @@ fun BookshelfListReorderContent(
                         ) {
                             Icon(
                                 painter = painterResource(R.drawable.drag_indicator_24px),
-                                contentDescription = stringResource(R.string.bookshelf_adjust_bookshelf_order),
+                                contentDescription = "drag",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }

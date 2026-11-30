@@ -2,7 +2,8 @@ package indi.dmzz_yyhyy.lightnovelreader.ui.book.reader.content.scroll
 
 import indi.dmzz_yyhyy.lightnovelreader.ui.book.reader.content.ChapterContentUiState
 import io.nightfish.lightnovelreader.api.book.ChapterContent
-import io.nightfish.lightnovelreader.api.content.component.AbstractContentComponent
+import io.nightfish.lightnovelreader.api.content.component.data.AbstractContentComponentData
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -13,14 +14,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ScrollChapterPreparationTest {
+    private fun chapterId(id: String) = Identifier.Chapter("test", id)
+
     private fun chapter(text: String = "带注释的正文") = ChapterContent(
-        id = "chapter", title = "章节", content = JsonObject(mapOf("text" to JsonPrimitive(text))),
-        prevChapter = "previous", nextChapter = "next"
+        id = chapterId("chapter"), title = "章节", content = JsonObject(mapOf("text" to JsonPrimitive(text))),
+        prevChapter = chapterId("previous"), nextChapter = chapterId("next")
     )
 
     private fun existing(chapter: ChapterContent) = ChapterContentUiState(
-        chapter.id, chapter.title, mutableListOf<AbstractContentComponent<*>>(),
-        chapter.content, chapter.prevChapter, chapter.nextChapter
+        chapter.id, chapter.title, emptyList(), chapter.prevChapter, chapter.nextChapter, chapter.content,
     )
 
     @Test
@@ -42,7 +44,7 @@ class ScrollChapterPreparationTest {
     fun changedNavigationUpdatesMetadataWithoutRecreatingComponents() = runBlocking {
         val chapter = chapter()
         val existing = existing(chapter)
-        val changed = chapter.copy(title = "新标题", prevChapter = null, nextChapter = "new-next")
+        val changed = chapter.copy(title = "新标题", prevChapter = null, nextChapter = chapterId("new-next"))
         val prepared = prepareScrollChapter(changed, existing) { error("只修改章节元数据不应重建正文") }
         assertNotSame(existing, prepared)
         assertSame(existing.content, prepared.content)
@@ -55,7 +57,7 @@ class ScrollChapterPreparationTest {
     fun changedBodyRebuildsComponents() = runBlocking {
         val existing = existing(chapter())
         val changed = chapter("修订后的正文")
-        val components = mutableListOf<AbstractContentComponent<*>>()
+        val components = mutableListOf<AbstractContentComponentData>()
         var calls = 0
         val prepared = prepareScrollChapter(changed, existing) {
             calls++
@@ -72,12 +74,12 @@ class ScrollChapterPreparationTest {
         val original = chapter()
         val existing = existing(original)
         var calls = 0
-        val prepared = prepareScrollChapter(original.copy(id = "another"), existing) {
+        val prepared = prepareScrollChapter(original.copy(id = chapterId("another")), existing) {
             calls++
             emptyList()
         }
         assertEquals(1, calls)
-        assertEquals("another", prepared.id)
+        assertEquals(chapterId("another"), prepared.id)
     }
 
     @Test

@@ -1,14 +1,11 @@
 package indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.explore
 
-import indi.dmzz_yyhyy.lightnovelreader.data.explore.MultiChoiceExploreFilter
+import com.github.michaelbull.result.getError
+import indi.dmzz_yyhyy.lightnovelreader.data.explore.normalizeMultiChoiceSelection
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.LinovelibConstants
-import io.nightfish.lightnovelreader.api.web.explore.filter.SingleChoiceFilter
-import io.nightfish.lightnovelreader.api.web.search.SearchResult
+import io.nightfish.lightnovelreader.api.web.OptionValues
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.takeWhile
-import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.junit.Assert.assertEquals
@@ -17,7 +14,6 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDateTime
-import kotlin.time.Duration.Companion.seconds
 
 class LinovelibPublishingHousePageTest {
     private val defaultUrl = LinovelibFilterUrl.Default.toAbsoluteUrl()
@@ -119,23 +115,13 @@ class LinovelibPublishingHousePageTest {
         })
         val dataSource = LinovelibFilterPageDataSource("电击文库", cache)
 
-        val results = dataSource.getResultFlow()
-            .takeWhile { it !is SearchResult.End }
-            .toList()
+        val result = dataSource.loadFilteredPage(1, OptionValues.Empty)
+        val key = dataSource.initializeOptions()
 
-        assertEquals(
-            listOf("7101"),
-            results.filterIsInstance<SearchResult.MultipleBook>().map { it.bookId }
-        )
-        val singleChoiceFilters = dataSource.filters.filterIsInstance<SingleChoiceFilter>()
-        assertEquals(
-            "电击文库",
-            singleChoiceFilters.single { it.getAllChoices().contains("电击文库") }.value
-        )
-        assertEquals(
-            "日本轻小说",
-            singleChoiceFilters.single { it.getAllChoices().contains("日本轻小说") }.value
-        )
+        assertEquals(listOf("7101"), result.bookIds)
+        assertEquals(key, dataSource.filters.single().key)
+        assertEquals("1", key.defaultValue.parameters[LinovelibFilterUrl.PUBLISHING_HOUSE_PARAMETER_INDEX])
+        assertEquals("1", key.defaultValue.parameters[LinovelibFilterUrl.REGION_PARAMETER_INDEX])
         assertTrue(
             requestedUrls.contains(
                 "${LinovelibConstants.FILTER_BASE_URL}/wenku/lastupdate_0_0_0_1_1_0_0_1_0.html"
@@ -151,22 +137,19 @@ class LinovelibPublishingHousePageTest {
             if (url == metadataUrl) filterDocument else resultDocument(url, listOf("7101"))
         })
         val dataSource = LinovelibFilterPageDataSource("电击文库", cache)
-        dataSource.getResultFlow().takeWhile { it !is SearchResult.End }.toList()
-        val singleChoiceFilters = dataSource.filters.filterIsInstance<SingleChoiceFilter>()
-        val publishingHouseFilter = singleChoiceFilters
-            .single { it.getAllChoices().contains("电击文库") }
-        val regionFilter = singleChoiceFilters
-            .single { it.getAllChoices().contains("日本轻小说") }
-
-        publishingHouseFilter.value = "所有文库"
-        dataSource.getResultFlow().takeWhile { it !is SearchResult.End }.toList()
+        val key = dataSource.initializeOptions()
+        val houseKey = LinovelibFilterKey.Parameter(LinovelibFilterUrl.PUBLISHING_HOUSE_PARAMETER_INDEX)
+        val group = cache.getMetadata().filters.single { it.key == houseKey }
+        val all = group.options.single { it.title == "所有文库" }
+        val reset = key.defaultValue.withOption(houseKey, all.url)
+        dataSource.loadFilteredPage(1, OptionValues.Empty.with(key, reset))
 
         assertEquals(defaultUrl, requestedUrls.last())
-        assertEquals("不限", regionFilter.value)
+        assertEquals("0", reset.parameters[LinovelibFilterUrl.REGION_PARAMETER_INDEX])
 
-        publishingHouseFilter.value = "富士见文库"
-
-        assertEquals("日本轻小说", regionFilter.value)
+        val fujimi = group.options.single { it.title == "富士见文库" }
+        val selected = reset.withOption(houseKey, fujimi.url)
+        assertEquals("1", selected.parameters[LinovelibFilterUrl.REGION_PARAMETER_INDEX])
     }
 
     @Test
@@ -175,16 +158,14 @@ class LinovelibPublishingHousePageTest {
             if (url == metadataUrl) filterDocument else resultDocument(url, listOf("7101"))
         })
         val dataSource = LinovelibFilterPageDataSource("电击文库", cache)
-        dataSource.getResultFlow().takeWhile { it !is SearchResult.End }.toList()
-        val singleChoiceFilters = dataSource.filters.filterIsInstance<SingleChoiceFilter>()
-        val publishingHouseFilter = singleChoiceFilters
-            .single { it.getAllChoices().contains("电击文库") }
-        val regionFilter = singleChoiceFilters
-            .single { it.getAllChoices().contains("日本轻小说") }
+        val key = dataSource.initializeOptions()
+        val regionKey = LinovelibFilterKey.Parameter(LinovelibFilterUrl.REGION_PARAMETER_INDEX)
+        val otherRegion = cache.getMetadata().filters.single { it.key == regionKey }
+            .options.single { it.title == "华文轻小说" }
+        val url = key.defaultValue.withOption(regionKey, otherRegion.url)
 
-        regionFilter.value = "华文轻小说"
-
-        assertEquals("所有文库", publishingHouseFilter.value)
+        assertEquals("0", url.parameters[LinovelibFilterUrl.PUBLISHING_HOUSE_PARAMETER_INDEX])
+        assertEquals("0", url.parameters[LinovelibFilterUrl.TYPE_PARAMETER_INDEX])
     }
 
     @Test
@@ -195,15 +176,19 @@ class LinovelibPublishingHousePageTest {
             if (url == metadataUrl) filterDocument else resultDocument(url, listOf("7101"))
         })
         val dataSource = LinovelibFilterPageDataSource("电击文库", cache)
-        dataSource.getResultFlow().takeWhile { it !is SearchResult.End }.toList()
-        val themeFilter = dataSource.filters.filterIsInstance<MultiChoiceExploreFilter>().single()
-        val selected = themeFilter.normalizeSelection(
-            linkedSetOf("转生", "校园", "百合", "后宫", "恋爱")
+        val key = dataSource.initializeOptions()
+        val group = cache.getMetadata().filters.single { it.maxSelections > 1 }
+        val choices = group.options.associate { it.title to it.url.valueFor(group.key) }
+        val selected = normalizeMultiChoiceSelection(
+            selection = setOf("转生", "校园", "百合", "后宫", "恋爱").mapTo(mutableSetOf(), choices::getValue),
+            choices = choices.values.toList(),
+            defaultChoice = LinovelibFilterUrl.Default.valueFor(group.key),
+            maxSelections = group.maxSelections
         )
 
-        assertEquals(linkedSetOf("恋爱", "后宫", "校园", "百合"), selected)
-        themeFilter.value = selected
-        dataSource.getResultFlow().takeWhile { it !is SearchResult.End }.toList()
+        assertEquals(listOf("64", "48", "63", "27"), selected.toList())
+        val url = key.defaultValue.withValue(group.key, selected.joinToString("-"))
+        dataSource.loadFilteredPage(1, OptionValues.Empty.with(key, url))
 
         assertEquals(
             "${LinovelibConstants.FILTER_BASE_URL}/wenku/lastupdate_64-48-63-27_0_0_1_1_0_0_1_0.html",
@@ -212,7 +197,7 @@ class LinovelibPublishingHousePageTest {
     }
 
     @Test
-    fun scrollingLoadsNextPageAndDeduplicatesBooks() = runBlocking {
+    fun loadsEachPageForTheSameFilterSnapshot() = runBlocking {
         val cache = LinovelibFilterPageCache(loadDocument = { url ->
             when {
                 url == metadataUrl -> filterDocument
@@ -222,22 +207,13 @@ class LinovelibPublishingHousePageTest {
             }
         })
         val dataSource = LinovelibFilterPageDataSource("电击文库", cache)
-        val results = mutableListOf<SearchResult>()
+        val first = dataSource.loadFilteredPage(1, OptionValues.Empty)
+        val second = dataSource.loadFilteredPage(2, OptionValues.Empty)
 
-        withTimeout(5.seconds) {
-            dataSource.getResultFlow().collect { result ->
-                results += result
-                if (result is SearchResult.End) dataSource.requestLoadMore()
-            }
-        }
-
-        assertEquals(
-            listOf("7201", "7202", "7203"),
-            results.filterIsInstance<SearchResult.MultipleBook>().map { it.bookId }
-        )
-        assertEquals(2, results.count { it is SearchResult.End })
-        assertFalse(dataSource.hasNextPage)
-        assertFalse(dataSource.requestLoadMore())
+        assertEquals(listOf("7201", "7202"), first.bookIds)
+        assertTrue(first.hasNextPage)
+        assertEquals(listOf("7202", "7203"), second.bookIds)
+        assertFalse(second.hasNextPage)
     }
 
     @Test
@@ -251,20 +227,11 @@ class LinovelibPublishingHousePageTest {
             }
         })
         val dataSource = LinovelibFilterPageDataSource("电击文库", cache)
-        val results = mutableListOf<SearchResult>()
+        val first = dataSource.loadFilteredPage(1, OptionValues.Empty)
+        val error = dataSource.loadPage("2", OptionValues.Empty).getError()
 
-        withTimeout(5.seconds) {
-            dataSource.getResultFlow().collect { result ->
-                results += result
-                if (result is SearchResult.End) dataSource.requestLoadMore()
-            }
-        }
-
-        assertEquals(
-            listOf("7251", "7252"),
-            results.filterIsInstance<SearchResult.MultipleBook>().map { it.bookId }
-        )
-        assertTrue(results.last() is SearchResult.Error)
+        assertEquals(listOf("7251", "7252"), first.bookIds)
+        assertEquals("pagination failed", error?.throwable?.message)
     }
 
     @Test
@@ -339,10 +306,9 @@ class LinovelibPublishingHousePageTest {
             )
         )
 
-        val results = dataSource.getResultFlow().toList()
+        val error = dataSource.loadPage(null, OptionValues.Empty).getError()
 
-        assertEquals(1, results.size)
-        assertTrue(results.single() is SearchResult.Error)
+        assertEquals("request failed", error?.throwable?.message)
         assertTrue(dataSource.filters.isEmpty())
     }
 
@@ -381,7 +347,7 @@ class LinovelibPublishingHousePageTest {
 
         assertThrows(CancellationException::class.java) {
             runBlocking {
-                dataSource.getResultFlow().toList()
+                dataSource.loadPage(null, OptionValues.Empty)
             }
         }
     }

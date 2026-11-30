@@ -18,13 +18,13 @@ class SourceIdCompatibilityTest {
 
     @Test
     fun wenku8KeepsLegacyChapterCacheId() {
-        assertEquals(-791439186, "Wenku8".ofId().toLegacyCompatibleSourceId())
+        assertEquals(-791439186, "Wenku8".ofId(Identifier::DataSource).toLegacyCompatibleSourceId())
     }
 
     @Test
-    fun externalSourceUsesIdentifierHashCode() {
-        val sourceId = Identifier("example", "source")
+    fun externalSourceUsesLegacyNamespaceAndIdHashCode() {
+        val sourceId = Identifier.DataSource("example", "source")
 
-        assertEquals(sourceId.hashCode(), sourceId.toLegacyCompatibleSourceId())
+        assertEquals(31 * sourceId.namespace.hashCode() + sourceId.id.hashCode(), sourceId.toLegacyCompatibleSourceId())
     }
 }

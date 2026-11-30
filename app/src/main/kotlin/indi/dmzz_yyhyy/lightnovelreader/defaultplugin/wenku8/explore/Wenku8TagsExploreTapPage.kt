@@ -4,6 +4,7 @@ import androidx.core.net.toUri
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.wenku8.Wenku8Api
 import io.nightfish.lightnovelreader.api.explore.ExploreBooksRow
 import io.nightfish.lightnovelreader.api.explore.ExploreDisplayBook
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 import io.nightfish.lightnovelreader.api.web.explore.ExploreTapPageDataSource
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -19,15 +20,15 @@ class Wenku8TagsExploreTapPage(
 
     override fun getRowsFlow(): Flow<List<ExploreBooksRow>> = flow {
         val rows = mutableListOf<ExploreBooksRow>()
-        wenku8Api.getWithWenku8Cookie("${host}/modules/article/tags.php").component1()
+        wenku8Api.getWithWenku8Cookie("${host}/modules/article/tags.php")
+            .component1()
             ?.select("a[href~=tags\\.php\\?t=.*]")
             ?.slice(0..48)
             ?.map { "${host}/modules/article/" + it.attr("href") }
             ?.forEach { url ->
-                val soup = wenku8Api.getWithWenku8Cookie(
-                    url.split("=").component1()[0] + "=" +
+                val fixedUrl = url.split("=")[0] + "=" +
                             URLEncoder.encode(url.split("=")[1], "gb2312")
-                ).component1()
+                val soup = wenku8Api.getWithWenku8Cookie(fixedUrl).component1()
                 rows.add(
                     getExploreBookRow(
                         soup = soup,
@@ -62,7 +63,7 @@ class Wenku8TagsExploreTapPage(
             title = title,
             bookList = (0..5).map {
                 ExploreDisplayBook(
-                    id = idlList[it],
+                    id = Identifier.Book("lightnovelreader.Wenku8", idlList[it]),
                     title = titleList[it],
                     author = authorList[it],
                     coverUri = coverUrlList[it].toUri(),

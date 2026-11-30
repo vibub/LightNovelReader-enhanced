@@ -1,5 +1,6 @@
 package indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.sync
 
+import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.LinovelibConstants.chapterIdentifier
 import io.nightfish.lightnovelreader.api.book.BookVolumes
 import io.nightfish.lightnovelreader.api.book.ChapterInformation
 import io.nightfish.lightnovelreader.api.book.Volume
@@ -18,7 +19,7 @@ internal object LinovelibBookmarkMatcher {
         val remoteIds = chapterIdCandidates(remoteChapterId)
         if (remoteIds.isNotEmpty()) {
             candidates.firstOrNull { candidate ->
-                chapterIdCandidates(candidate.chapter.id).any { it in remoteIds }
+                chapterIdCandidates(candidate.chapter.id.id).any { it in remoteIds }
             }?.let { return it.chapter }
         }
 
@@ -165,7 +166,7 @@ internal object LinovelibBookmarkMatcher {
             ?.substringBefore('_')
             ?.takeIf { it.isNotBlank() && it != "0" }
             ?: return null
-        return ChapterInformation(id, remoteTitle)
+        return ChapterInformation(chapterIdentifier(id), remoteTitle)
     }
 
     private fun String.addChapterIdVariantsTo(target: MutableSet<String>) {

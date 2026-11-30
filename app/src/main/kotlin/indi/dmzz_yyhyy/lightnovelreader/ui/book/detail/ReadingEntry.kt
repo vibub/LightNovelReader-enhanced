@@ -1,22 +1,21 @@
 package indi.dmzz_yyhyy.lightnovelreader.ui.book.detail
 
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 internal data class ReadingEntry(
-    val chapterId: String,
+    val chapterId: Identifier.Chapter,
     val restoreProgress: Boolean
 )
 
-internal fun hasReadingRecord(lastReadChapterId: String?): Boolean =
-    !lastReadChapterId.isNullOrBlank()
+internal fun hasReadingRecord(lastReadChapterId: Identifier.Chapter?): Boolean =
+    lastReadChapterId != null
 
 internal fun resolveReadingEntry(
-    lastReadChapterId: String?,
-    firstChapterId: String?
+    lastReadChapterId: Identifier.Chapter?,
+    firstChapterId: Identifier.Chapter?
 ): ReadingEntry? {
     lastReadChapterId
-        ?.takeIf(String::isNotBlank)
         ?.let { return ReadingEntry(it, restoreProgress = true) }
 
     return firstChapterId
-        ?.takeIf(String::isNotBlank)
         ?.let { ReadingEntry(it, restoreProgress = false) }
 }

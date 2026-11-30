@@ -1,5 +1,6 @@
 package indi.dmzz_yyhyy.lightnovelreader.data.local.cbor
 
+import indi.dmzz_yyhyy.lightnovelreader.data.local.legacy.LocalDataArchive
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.util.zip.ZipEntry

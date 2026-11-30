@@ -2,6 +2,7 @@ package io.nightfish.lightnovelreader.api.text
 
 import io.nightfish.lightnovelreader.api.content.component.ComponentDataJsonElementSerializer
 import io.nightfish.lightnovelreader.api.content.component.data.AbstractContentComponentData
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -51,9 +52,14 @@ class ComponentProcessor(
                     ?.mapNotNull { it.jsonObject }
                     ?.forEach {
                         val id = it["id"]?.jsonPrimitive?.content
-                        val lookupId = id?.let { value -> if (":" in value) value else "lightnovelreader:$value" }
                         val data = it["data"] as? JsonObject
-                        val serializer = lookupId?.let(serializerMap::get)
+                        val serializer = id?.let { value ->
+                            serializerMap[value] ?: serializerMap[when (value.count { char -> char == ':' }) {
+                                0 -> "content_component:${Identifier.HOST_NAMESPACE}:$value"
+                                1 -> "content_component:$value"
+                                else -> value
+                            }]
+                        }
                         if (data == null || serializer == null) {
                             add(it)
                             return@forEach

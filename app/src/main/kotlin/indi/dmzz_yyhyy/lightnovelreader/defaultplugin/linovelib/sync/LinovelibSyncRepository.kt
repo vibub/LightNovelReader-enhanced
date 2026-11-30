@@ -8,8 +8,8 @@ import indi.dmzz_yyhyy.lightnovelreader.data.bookshelf.BookshelfRepository
 import indi.dmzz_yyhyy.lightnovelreader.data.local.LocalBookDataSource
 import indi.dmzz_yyhyy.lightnovelreader.data.userdata.UserDataRepository
 import indi.dmzz_yyhyy.lightnovelreader.data.web.WebBookDataSourceProvider
-import indi.dmzz_yyhyy.lightnovelreader.utils.toLegacyCompatibleSourceId
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.LinovelibConstants
+import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.LinovelibConstants.bookIdentifier
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.account.LinovelibAccountDataSource
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.account.LinovelibAccountStore
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.book.LinovelibWebsiteDataSource
@@ -111,10 +111,7 @@ class LinovelibSyncRepository @Inject constructor(
             remoteBooks.forEach { remoteBook ->
                 runCatching {
                     val bookInformation = getBookInformationForSync(remoteBook)
-                    localBookDataSource.updateBookInformation(
-                        sourceId = LinovelibConstants.SOURCE_ID.toLegacyCompatibleSourceId(),
-                        info = bookInformation
-                    )
+                    localBookDataSource.updateBookInformation(bookInformation)
                     bookshelfRepository.addBookIntoBookShelf(LinovelibConstants.SYNC_BOOKSHELF_ID, bookInformation)
                     addedOrUpdatedBooks++
 
@@ -179,19 +176,13 @@ class LinovelibSyncRepository @Inject constructor(
         remoteBook: LinovelibAccountDataSource.LinovelibRemoteBook
     ): BookInformation = resolveLinovelibSyncBookInformation(
         remoteBook = remoteBook,
-        localBookInformation = localBookDataSource.getBookInformation(
-            sourceId = LinovelibConstants.SOURCE_ID.toLegacyCompatibleSourceId(),
-            id = remoteBook.bookId
-        )
+        localBookInformation = localBookDataSource.getBookInformation(bookIdentifier(remoteBook.bookId))
     )
 
     private suspend fun getBookVolumesForSync(bookId: String): BookVolumes {
         val remoteVolumes = websiteDataSource.getBookVolumes(bookId)
         if (remoteVolumes.volumes.isNotEmpty()) {
-            localBookDataSource.updateBookVolumes(
-                sourceId = LinovelibConstants.SOURCE_ID.toLegacyCompatibleSourceId(),
-                bookVolumes = remoteVolumes
-            )
+            localBookDataSource.updateBookVolumes(remoteVolumes)
         }
         return remoteVolumes
     }
@@ -245,7 +236,7 @@ internal fun resolveLinovelibSyncBookInformation(
 ): BookInformation = localBookInformation
     ?.takeIf(::isUsableBookInformation)
     ?: BookInformation(
-        id = remoteBook.bookId,
+        id = bookIdentifier(remoteBook.bookId),
         title = resolveLinovelibSyncBookTitle(remoteBook.bookId, remoteBook.title),
         subtitle = "",
         coverUri = LinovelibJsoup.normalizeCoverUrl(remoteBook.coverUrl)
@@ -285,7 +276,7 @@ internal object LinovelibRemoteBookmarkSyncResolver {
             volumes = volumes
         )
         return LinovelibResolvedRemoteBookmark(
-            chapterId = bookmark?.id.orEmpty(),
+            chapterId = bookmark?.id?.id.orEmpty(),
             chapterTitle = bookmark?.title ?: remoteBook.bookmarkChapterTitle,
             resolved = bookmark != null
         )

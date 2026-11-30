@@ -3,7 +3,9 @@ package indi.dmzz_yyhyy.lightnovelreader.ui.home.explore.home
 import android.annotation.SuppressLint
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -28,7 +30,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,6 +50,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -63,14 +67,17 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import indi.dmzz_yyhyy.lightnovelreader.R
+import indi.dmzz_yyhyy.lightnovelreader.ui.LocalAppTheme
 import indi.dmzz_yyhyy.lightnovelreader.ui.components.Cover
 import indi.dmzz_yyhyy.lightnovelreader.ui.components.EmptyPage
 import indi.dmzz_yyhyy.lightnovelreader.ui.components.Loading
+import indi.dmzz_yyhyy.lightnovelreader.ui.home.explore.CustomExploreContent
 import indi.dmzz_yyhyy.lightnovelreader.ui.home.explore.ExploreScreen
 import indi.dmzz_yyhyy.lightnovelreader.ui.home.explore.ExploreUiState
 import indi.dmzz_yyhyy.lightnovelreader.utils.bottomBarSpacer
@@ -78,10 +85,10 @@ import indi.dmzz_yyhyy.lightnovelreader.utils.fadingEdge
 import indi.dmzz_yyhyy.lightnovelreader.utils.navigationBarSpacer
 import io.nightfish.lightnovelreader.api.explore.ExploreBooksRow
 import io.nightfish.lightnovelreader.api.explore.ExploreDisplayBook
+import io.nightfish.lightnovelreader.api.identifier.Identifier
+import io.nightfish.lightnovelreader.api.web.explore.ExplorePageContext
 import io.nightfish.lightnovelreader.api.web.explore.ExplorePageProvider
 
-
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CustomExploreHomeScreen(
     init: () -> Unit,
@@ -103,17 +110,17 @@ fun CustomExploreHomeScreen(
 }
 
 @SuppressLint("UnusedTargetStateInContentKeyLambda")
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
 @Composable
 fun ExploreHomeScreen(
     exploreUiState: ExploreUiState,
     exploreHomeUiState: ExploreHomeUiState,
     onClickExpand: (String) -> Unit,
-    onClickBook: (String) -> Unit,
+    onClickBook: (Identifier.Book) -> Unit,
     init: () -> Unit,
     changePage: (Int) -> Unit,
     onClickSearch: () -> Unit,
-    refresh: () -> Unit
+    refresh: () -> Unit,
+    checkConnection: () -> Unit
 ) {
     val enterAlwaysScrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
     Column {
@@ -128,33 +135,47 @@ fun ExploreHomeScreen(
 
         if (exploreHomeUiState.pageTitles.isNotEmpty()) {
             ExploreScreen(
-                refresh = refresh,
+                refresh = checkConnection,
                 uiState = exploreUiState
             ) {
                 val selectedIndex = exploreHomeUiState.selectedPage
                 Column {
-                    ExplorePageTabRow(
-                        titles = exploreHomeUiState.pageTitles,
-                        selectedIndex = selectedIndex,
-                        changePage = changePage
-                    )
+                    ExplorePageTabRow(exploreHomeUiState.pageTitles, selectedIndex, changePage)
 
-                    AnimatedContent(
-                        targetState = exploreHomeUiState.explorePageBooksRawList,
-                        contentKey = { exploreHomeUiState.selectedPage },
-                        transitionSpec = {
-                            (fadeIn(initialAlpha = 0.7f)).togetherWith(fadeOut(targetAlpha = 0.7f))
-                        },
-                        label = "ExplorePageBooksRawAnime"
-                    ) {
-                        ExplorePage(
-                            explorePageBooksRawList = it,
-                            onClickExpand = onClickExpand,
-                            onClickBook = onClickBook,
-                            nestedScrollConnection = enterAlwaysScrollBehavior.nestedScrollConnection,
-                            refresh = refresh,
-                            pageKey = exploreHomeUiState.selectedPage
-                        )
+                    val customPage = exploreHomeUiState.customPage
+                    if (customPage != null) {
+                        key(customPage) {
+                            CustomExploreContent(
+                                customPage,
+                                ExplorePageContext(
+                                    enterAlwaysScrollBehavior.nestedScrollConnection,
+                                    onClickBook,
+                                    onClickExpand,
+                                    onClickSearch,
+                                ),
+                            )
+                        }
+                    } else {
+                        AnimatedVisibility(exploreHomeUiState.isLoading, enter = fadeIn(), exit = fadeOut()) {
+                            Loading()
+                        }
+                        AnimatedContent(
+                            targetState = exploreHomeUiState.explorePageBooksRawList,
+                            contentKey = { exploreHomeUiState.selectedPage },
+                            transitionSpec = {
+                                fadeIn(initialAlpha = 0.7f) togetherWith fadeOut(targetAlpha = 0.7f)
+                            },
+                            label = "ExplorePageBooks"
+                        ) { bookRows ->
+                            ExplorePage(
+                                explorePageBooksRawList = bookRows,
+                                onClickExpand = onClickExpand,
+                                onClickBook = onClickBook,
+                                nestedScrollConnection = enterAlwaysScrollBehavior.nestedScrollConnection,
+                                refresh = refresh,
+                                pageKey = selectedIndex,
+                            )
+                        }
                     }
                 }
             }
@@ -168,7 +189,6 @@ fun ExploreHomeScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TopBar(
     scrollBehavior: TopAppBarScrollBehavior,
@@ -179,7 +199,7 @@ fun TopBar(
             Text(
                 text = stringResource(id = R.string.nav_explore),
                 style = MaterialTheme.typography.displayLarge,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = LocalAppTheme.current.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -196,14 +216,14 @@ fun TopBar(
         actions = {
             IconButton(onClick = onClickSearch) {
                 Icon(
-                    painter = painterResource(id = R.drawable.search_24px),
-                    contentDescription = "search"
+                    imageVector = Icons.Default.Search,
+                    contentDescription = stringResource(R.string.explore_search_hint)
                 )
             }
         },
         scrollBehavior = scrollBehavior,
         colors = TopAppBarDefaults.topAppBarColors(
-            scrolledContainerColor = MaterialTheme.colorScheme.background
+            scrolledContainerColor = LocalAppTheme.current.colorScheme.background
         )
     )
 }
@@ -263,7 +283,7 @@ private fun ExplorePageTabRow(
 fun ExplorePage(
     explorePageBooksRawList: List<ExploreBooksRow>,
     onClickExpand: (String) -> Unit,
-    onClickBook: (String) -> Unit,
+    onClickBook: (Identifier.Book) -> Unit,
     nestedScrollConnection: NestedScrollConnection,
     refresh: () -> Unit,
     pageKey: Int
@@ -318,9 +338,9 @@ private fun ExploreRowsList(
     modifier: Modifier,
     listState: LazyListState,
     rows: List<ExploreBooksRow>,
-    titleHeight: androidx.compose.ui.unit.Dp,
+    titleHeight: Dp,
     onClickExpand: (String) -> Unit,
-    onClickBook: (String) -> Unit
+    onClickBook: (Identifier.Book) -> Unit
 ) {
     LazyColumn(
         modifier = modifier,
@@ -345,14 +365,13 @@ private fun ExploreRowsList(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ExploreRowSection(
     modifier: Modifier,
     row: ExploreBooksRow,
-    titleHeight: androidx.compose.ui.unit.Dp,
+    titleHeight: Dp,
     onClickExpand: (String) -> Unit,
-    onClickBook: (String) -> Unit
+    onClickBook: (Identifier.Book) -> Unit
 ) {
     Column(
         modifier = modifier
@@ -376,7 +395,7 @@ private fun ExploreRowSection(
                 text = row.title,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.W600,
-                color = MaterialTheme.colorScheme.onSurface
+                color = LocalAppTheme.current.colorScheme.onSurface
             )
             if (row.expandable) {
                 IconButton(
@@ -387,7 +406,7 @@ private fun ExploreRowSection(
                 ) {
                     Icon(
                         painter = painterResource(id = R.drawable.arrow_forward_24px),
-                        contentDescription = "expand"
+                        contentDescription = stringResource(R.string.expand)
                     )
                 }
             }
@@ -395,7 +414,7 @@ private fun ExploreRowSection(
 
         val lazyRowState = rememberLazyListState()
         val validBooks = remember(row.bookList) {
-            row.bookList.filter { it.id.isNotBlank() }
+            row.bookList.filter { it.id.id.isNotBlank() }
         }
 
         CompositionLocalProvider(LocalOverscrollFactory provides null) {
@@ -436,9 +455,7 @@ private fun ExploreRowSection(
             }
         }
         Box(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
         ) {
             HorizontalDivider()
         }
@@ -448,8 +465,8 @@ private fun ExploreRowSection(
 @Composable
 private fun ExploreBookCard(
     book: ExploreDisplayBook,
-    titleHeight: androidx.compose.ui.unit.Dp,
-    onClickBook: (String) -> Unit
+    titleHeight: Dp,
+    onClickBook: (Identifier.Book) -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -492,7 +509,7 @@ private fun ExploreBookCard(
                     style = MaterialTheme.typography.headlineMedium.copy(
                         letterSpacing = 0.5.sp
                     ),
-                    color = MaterialTheme.colorScheme.secondary,
+                    color = LocalAppTheme.current.colorScheme.secondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

@@ -22,11 +22,11 @@ import indi.dmzz_yyhyy.lightnovelreader.data.download.ChapterDownloadRepository
 import indi.dmzz_yyhyy.lightnovelreader.data.download.DownloadProgressRepository
 import indi.dmzz_yyhyy.lightnovelreader.data.download.DownloadType
 import indi.dmzz_yyhyy.lightnovelreader.data.statistics.StatsRepository
-import indi.dmzz_yyhyy.lightnovelreader.data.web.WebBookDataSourceProvider
 import indi.dmzz_yyhyy.lightnovelreader.data.work.ExportBookToEPUBWork
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.LinovelibConstants
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.sync.LinovelibBookmarkRepository
 import indi.dmzz_yyhyy.lightnovelreader.utils.toLegacyCompatibleSourceId
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 import io.nightfish.lightnovelreader.api.book.UserReadingData
 import io.nightfish.lightnovelreader.api.web.WebDataSourcePriority
 import kotlinx.coroutines.Dispatchers
@@ -34,12 +34,14 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
 import java.time.LocalDateTime
 import javax.inject.Inject
 
 internal fun UserReadingData.copyWithMarkedChaptersAsRead(
-    chapterIds: Collection<String>,
-    allChapterIds: List<String>
+    chapterIds: Collection<Identifier.Chapter>,
+    allChapterIds: List<Identifier.Chapter>
 ): UserReadingData {
     val validChapterIds = chapterIds.toSet().intersect(allChapterIds.toSet())
     if (validChapterIds.isEmpty()) return this
@@ -72,8 +74,7 @@ class DetailViewModel @Inject constructor(
     private val downloadProgressRepository: DownloadProgressRepository,
     private val workManager: WorkManager,
     private val statsRepository: StatsRepository,
-    private val linovelibBookmarkRepository: LinovelibBookmarkRepository,
-    private val webBookDataSourceProvider: WebBookDataSourceProvider
+    private val linovelibBookmarkRepository: LinovelibBookmarkRepository
 ) : ViewModel() {
     private val _uiState = MutableDetailUiState()
     var exportSettings = ExportSettings()
@@ -81,31 +82,33 @@ class DetailViewModel @Inject constructor(
 
     var isInitialized by mutableStateOf(false)
         private set
-    private var bookId: String? = null
+    private var bookId: Identifier.Book? = null
     private var bookInformationJob: Job? = null
     private var bookVolumesJob: Job? = null
 
-    fun init(bookId: String) {
+    fun init(bookId: Identifier.Book) {
         Log.d("DetailViewModel", "Init bookId = $bookId")
         if (isInitialized) return
         isInitialized = true
         this.bookId = bookId
-        val dataSourceId = webBookDataSourceProvider.value.id
-        val sourceId = dataSourceId.toLegacyCompatibleSourceId()
-        val isLinovelibSource = dataSourceId == LinovelibConstants.SOURCE_ID
+        val sourceId = bookRepository.findDataSourceForBook(bookId)?.id?.toLegacyCompatibleSourceId()
+        val isLinovelibSource = bookId.namespace == LinovelibConstants.SOURCE_ID.sourceNamespace
         _uiState.isLinovelibSource = isLinovelibSource
         requestBookInformation(bookId)
         requestBookVolumes(bookId)
-        viewModelScope.launch(Dispatchers.IO) {
+        if (sourceId != null) viewModelScope.launch(Dispatchers.IO) {
             chapterDownloadRepository.getStatesFlow(sourceId, bookId).collect { states ->
-                _uiState.chapterDownloadStates = states
+                _uiState.chapterDownloadStates = states.mapKeys { (id, _) ->
+                    Identifier.Chapter(bookId.namespace, id)
+                }
             }
         }
         if (isLinovelibSource) {
             viewModelScope.launch(Dispatchers.IO) {
-                linovelibBookmarkRepository.getBookmarkFlow(bookId).collect { bookmark ->
+                linovelibBookmarkRepository.getBookmarkFlow(bookId.id).collect { bookmark ->
                     _uiState.bookmarkUiState = DetailBookmarkUiState(
-                        chapterId = bookmark?.chapterId.orEmpty(),
+                        chapterId = bookmark?.chapterId?.takeIf(String::isNotBlank)
+                            ?.let { Identifier.Chapter(bookId.namespace, it) },
                         chapterTitle = bookmark?.chapterTitle.orEmpty(),
                         syncState = bookmark?.syncState.orEmpty()
                     )
@@ -146,7 +149,7 @@ class DetailViewModel @Inject constructor(
         bookId?.let(::requestBookVolumes)
     }
 
-    private fun requestBookInformation(bookId: String) {
+    private fun requestBookInformation(bookId: Identifier.Book) {
         bookInformationJob?.cancel()
         _uiState.bookInformation = null
         bookInformationJob = viewModelScope.launch(Dispatchers.IO) {
@@ -171,37 +174,25 @@ class DetailViewModel @Inject constructor(
         }
     }
 
-    private fun requestBookVolumes(bookId: String) {
+    private fun requestBookVolumes(bookId: Identifier.Book) {
         bookVolumesJob?.cancel()
         _uiState.bookVolumes = null
-        val sourceId = webBookDataSourceProvider.value.id.toLegacyCompatibleSourceId()
         bookVolumesJob = viewModelScope.launch(Dispatchers.IO) {
             bookRepository.getBookVolumesFlow(bookId, WebDataSourcePriority.High).collect { result ->
                 _uiState.bookVolumes = result
-                result.onOk { bookVolumes ->
-                    val chapterIds = bookVolumes.volumes
-                        .flatMap { volume -> volume.chapters.map { chapter -> chapter.id } }
-                    chapterDownloadRepository.migrateLegacyCachedChapters(
-                        sourceId = sourceId,
-                        bookId = bookId,
-                        chapterIds = chapterIds
-                    )
-                    _uiState.isCached = chapterDownloadRepository.isBookFullyDownloaded(
-                        sourceId = sourceId,
-                        bookId = bookId,
-                        chapterIds = chapterIds
-                    )
+                result.onOk {
+                    _uiState.isCached = bookRepository.getIsBookCached(bookId)
                 }
             }
         }
     }
 
     suspend fun cacheBook(
-        bookId: String,
-        chapterIds: List<String>,
+        bookId: Identifier.Book,
+        chapterIds: List<Identifier.Chapter>,
         forceRefresh: Boolean = false
     ): Flow<WorkInfo?> {
-        val dataSource = webBookDataSourceProvider.value
+        val dataSource = bookRepository.findDataSourceForBook(bookId) ?: return emptyFlow()
         val sourceId = dataSource.id.toLegacyCompatibleSourceId()
         bookRepository.cacheBook(
             bookId = bookId,
@@ -215,7 +206,7 @@ class DetailViewModel @Inject constructor(
                 )
             }
         ) ?: return emptyFlow()
-        val isCachedFlow = bookRepository.isCacheBookWorkFlow(sourceId, bookId)
+        val isCachedFlow = bookRepository.isCacheBookWorkFlow(sourceId, bookId.id)
         viewModelScope.launch(Dispatchers.IO) {
             isCachedFlow.collect { workInfo ->
                 if (workInfo?.state?.isFinished == true) {
@@ -226,14 +217,14 @@ class DetailViewModel @Inject constructor(
         return isCachedFlow
     }
 
-    fun clearCachedChapters(bookId: String, chapterIds: List<String>) {
+    fun clearCachedChapters(bookId: Identifier.Book, chapterIds: List<Identifier.Chapter>) {
         viewModelScope.launch(Dispatchers.IO) {
             bookRepository.clearCachedChapters(bookId, chapterIds)
             _uiState.isCached = bookRepository.getIsBookCached(bookId)
         }
     }
 
-    fun markChaptersAsRead(bookId: String, chapterIds: List<String>) {
+    fun markChaptersAsRead(bookId: Identifier.Book, chapterIds: List<Identifier.Chapter>) {
         val allChapterIds = _uiState.bookVolumes?.get()?.volumes
             ?.flatMap { it.chapters }
             ?.map { it.id }
@@ -255,9 +246,9 @@ class DetailViewModel @Inject constructor(
         }
     }
 
-    fun onClickTag(tag: String) = bookRepository.progressBookTagClick(tag)
+    fun onClickTag(tag: String) = bookId?.let { bookRepository.findDataSourceForBook(it)?.progressBookTagClick(tag) }
 
-    fun matchLinovelibBookmark(bookId: String, chapterId: String): Boolean {
+    fun matchLinovelibBookmark(bookId: Identifier.Book, chapterId: Identifier.Chapter): Boolean {
         if (!_uiState.isLinovelibSource) return false
         val chapter = _uiState.bookVolumes?.get()?.volumes
             ?.asSequence()
@@ -266,8 +257,8 @@ class DetailViewModel @Inject constructor(
             ?: return false
         viewModelScope.launch(Dispatchers.IO) {
             linovelibBookmarkRepository.matchRemoteBookmarkManually(
-                bookId = bookId,
-                chapterId = chapter.id,
+                bookId = bookId.id,
+                chapterId = chapter.id.id,
                 chapterTitle = chapter.title
             )
         }
@@ -275,16 +266,19 @@ class DetailViewModel @Inject constructor(
     }
 
 
-    fun exportToEpub(uri: Uri, bookId: String, title: String): Flow<WorkInfo?> {
+    fun exportToEpub(uri: Uri, bookId: Identifier.Book, title: String): Flow<WorkInfo?> {
         val workRequest = OneTimeWorkRequestBuilder<ExportBookToEPUBWork>()
             .setInputData(
                 workDataOf(
-                    "bookId" to bookId,
+                    "bookId" to bookId.toString(),
                     "uri" to uri.toString(),
                     "title" to title,
                     "includeImages" to exportSettings.includeImages,
                     "exportType" to exportSettings.exportType.name,
-                    "selectedVolume" to exportSettings.selectedVolumeIds.joinToString(",")
+                    "selectedVolume" to Json.encodeToString(
+                        ListSerializer(Identifier.Volume.Serializer),
+                        exportSettings.selectedVolumeIds.toList()
+                    )
                 )
             )
             .build()

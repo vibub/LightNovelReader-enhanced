@@ -2,14 +2,9 @@ package indi.dmzz_yyhyy.lightnovelreader.data.local.room.dao
 
 import androidx.room.Dao
 import androidx.room.Query
-import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.StorageBytes
+import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.BookStorageRow
+import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.ChapterStorageRow
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.VolumeStorageRow
-
-data class ChapterContentStorageBytes(
-    val id: String,
-    val bookId: String,
-    val bytes: Long
-)
 
 @Dao
 interface StorageStatsDao {
@@ -33,7 +28,7 @@ interface StorageStatsDao {
         from book_information
         """
     )
-    suspend fun getBookInformationBytes(): List<StorageBytes>
+    suspend fun getBookInformationBytes(): List<BookStorageRow>
 
     @Query(
         """
@@ -56,14 +51,16 @@ interface StorageStatsDao {
         """
         select
             id as id,
+            book_id as bookId,
             (
                 ifnull(length(cast(id as blob)), 0) +
+                ifnull(length(cast(book_id as blob)), 0) +
                 ifnull(length(cast(title as blob)), 0)
             ) as bytes
         from chapter_information
         """
     )
-    suspend fun getChapterInformationBytes(): List<StorageBytes>
+    suspend fun getChapterInformationBytes(): List<ChapterStorageRow>
 
     @Query(
         """
@@ -71,9 +68,8 @@ interface StorageStatsDao {
             id as id,
             book_id as bookId,
             (
-                ifnull(length(cast(source_id as blob)), 0) +
-                ifnull(length(cast(book_id as blob)), 0) +
                 ifnull(length(cast(id as blob)), 0) +
+                ifnull(length(cast(book_id as blob)), 0) +
                 ifnull(length(cast(title as blob)), 0) +
                 ifnull(length(cast(content as blob)), 0) +
                 ifnull(length(cast(lastChapter as blob)), 0) +
@@ -82,7 +78,7 @@ interface StorageStatsDao {
         from chapter_content
         """
     )
-    suspend fun getChapterContentBytes(): List<ChapterContentStorageBytes>
+    suspend fun getChapterContentBytes(): List<ChapterStorageRow>
 
     @Query(
         """
@@ -101,7 +97,7 @@ interface StorageStatsDao {
         from user_reading_data
         """
     )
-    suspend fun getUserReadingBytes(): List<StorageBytes>
+    suspend fun getUserReadingBytes(): List<BookStorageRow>
 
     @Query(
         """

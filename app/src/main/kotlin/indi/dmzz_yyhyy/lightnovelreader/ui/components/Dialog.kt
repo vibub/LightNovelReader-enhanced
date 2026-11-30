@@ -39,6 +39,7 @@ import androidx.compose.material3.MaterialTheme.typography
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -71,6 +72,7 @@ import indi.dmzz_yyhyy.lightnovelreader.R
 import kotlinx.coroutines.delay
 import kotlin.math.round
 import kotlin.time.Duration.Companion.seconds
+import android.R as AndroidR
 
 @Composable
 fun BaseDialog(
@@ -167,7 +169,6 @@ fun BaseDialog(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SliderDialog(
     onDismissRequest: () -> Unit,
@@ -216,11 +217,13 @@ fun SliderDialog(
 
             Spacer(Modifier.height(16.dp))
 
+            val sliderState = remember(steps, valueRange) {
+                SliderState(value = value, steps = steps, trackRange = valueRange)
+            }
+            sliderState.value = value
             Slider(
                 modifier = Modifier.fillMaxWidth(),
-                value = value,
-                valueRange = valueRange,
-                steps = steps,
+                state = sliderState,
                 onValueChange = { newValue ->
                     val adjustedValue = if (steps > 0) {
                         val stepSize = (valueRange.endInclusive - valueRange.start) / (steps + 1)
@@ -722,7 +725,7 @@ fun SettingsPrivacyPolicyDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismissRequest) {
-                Text(text = stringResource(android.R.string.ok))
+                Text(text = stringResource(AndroidR.string.ok))
             }
         }
     )
@@ -882,7 +885,7 @@ fun DeleteBookshelfDialog(
                 onClick = onConfirmation
             ) {
                 Text(
-                    text = stringResource(android.R.string.ok)
+                    text = stringResource(AndroidR.string.ok)
                 )
             }
         },

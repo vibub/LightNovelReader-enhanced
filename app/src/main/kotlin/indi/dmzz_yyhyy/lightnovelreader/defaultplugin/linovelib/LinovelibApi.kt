@@ -13,6 +13,7 @@ import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.net.LinovelibJso
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.search.LinovelibSearchProvider
 import io.nightfish.lightnovelreader.api.error.WebRequestError
 import io.nightfish.lightnovelreader.api.error.mapAsWebRequestError
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 import io.nightfish.lightnovelreader.api.userdata.UserDataRepositoryApi
 import io.nightfish.lightnovelreader.api.util.Cache
 import io.nightfish.lightnovelreader.api.web.WebBookDataSource
@@ -56,7 +57,7 @@ class LinovelibApi(
     override val searchProvider: SearchProvider = LinovelibSearchProvider(
         jsoup,
         websiteDataSource,
-        cache
+        context.resources
     )
     override val explorePageProvider: ExplorePageProvider = LinovelibExplorePageProvider(jsoup, context::getString)
 
@@ -74,29 +75,29 @@ class LinovelibApi(
         return offline
     }
 
-    override suspend fun getBookInformation(id: String) = runCatchingResult {
-        websiteDataSource.getBookInformation(id)
+    override suspend fun getBookInformation(id: Identifier.Book) = runCatchingResult {
+        websiteDataSource.getBookInformation(id.id)
     }.mapAsWebRequestError(
         title = context.getString(R.string.linovelib_book_info_error),
-        message = context.getString(R.string.linovelib_book_info_error_detail, id)
+        message = context.getString(R.string.linovelib_book_info_error_detail, id.id)
     )
 
-    override suspend fun getBookVolumes(id: String) = runCatchingResult {
-        websiteDataSource.getBookVolumes(id)
+    override suspend fun getBookVolumes(id: Identifier.Book) = runCatchingResult {
+        websiteDataSource.getBookVolumes(id.id)
     }.mapAsWebRequestError(
         title = context.getString(R.string.linovelib_catalog_error),
-        message = context.getString(R.string.linovelib_catalog_error_detail, id)
+        message = context.getString(R.string.linovelib_catalog_error_detail, id.id)
     )
 
-    override suspend fun getChapterContent(chapterId: String, bookId: String) = try {
+    override suspend fun getChapterContent(chapterId: Identifier.Chapter, bookId: Identifier.Book) = try {
         val content = withTimeoutOrNull(CHAPTER_CONTENT_TIMEOUT) {
-            websiteDataSource.getChapterContent(chapterId, bookId)
+            websiteDataSource.getChapterContent(chapterId.id, bookId.id)
         }
         if (content == null) {
             Err(
                 WebRequestError(
                     title = context.getString(R.string.linovelib_chapter_timeout),
-                    message = context.getString(R.string.linovelib_chapter_timeout_detail, chapterId)
+                    message = context.getString(R.string.linovelib_chapter_timeout_detail, chapterId.id)
                 )
             )
         } else {
@@ -107,7 +108,7 @@ class LinovelibApi(
         Err(
             WebRequestError(
                 title = context.getString(R.string.linovelib_chapter_error),
-                message = context.getString(R.string.linovelib_chapter_error_detail, chapterId),
+                message = context.getString(R.string.linovelib_chapter_error_detail, chapterId.id),
                 throwable = throwable
             )
         )

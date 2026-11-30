@@ -1,19 +1,19 @@
 package indi.dmzz_yyhyy.lightnovelreader.data.download
 
-import android.util.Log
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.snapshotFlow
 import indi.dmzz_yyhyy.lightnovelreader.data.book.BookRepository
-import indi.dmzz_yyhyy.lightnovelreader.data.local.room.dao.UserDataDao
+import indi.dmzz_yyhyy.lightnovelreader.data.userdata.UserDataRepository
 import indi.dmzz_yyhyy.lightnovelreader.data.web.WebBookDataSourceProvider
 import indi.dmzz_yyhyy.lightnovelreader.utils.toLegacyCompatibleSourceId
-import io.nightfish.lightnovelreader.api.userdata.UserData
+import io.nightfish.lightnovelreader.api.identifier.Identifier
+import io.nightfish.lightnovelreader.api.userdata.CompletedDownload
 import io.nightfish.lightnovelreader.api.userdata.UserDataPath
+import io.nightfish.lightnovelreader.api.userdata.update
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.time.LocalDateTime
 import javax.inject.Inject
@@ -32,74 +32,33 @@ data class DownloadItemSnapshot(
 
 @Singleton
 class DownloadProgressRepository @Inject constructor(
-    userDataDao: UserDataDao,
+    private val userDataRepository: UserDataRepository,
     val bookRepository: BookRepository,
     private val downloadTaskRepository: DownloadTaskRepository,
     private val webBookDataSourceProvider: WebBookDataSourceProvider
 ) {
-    private data class DownloadItemKey(
-        val type: DownloadType,
-        val bookId: String,
-        val sourceId: Int,
-        val sourceKey: String
-    )
-
-    class DownItemListUserData (
-        override val path: String,
-        private val userDataDao: UserDataDao,
-        private val bookRepository: BookRepository,
-        private val sourceId: Int,
-        private val sourceKey: String
-    ) : UserData<List<DownloadItem>>(path) {
-        override suspend fun set(value: List<DownloadItem>) {
-            userDataDao.insert(path, group, "CompletedDownloadItemList", value.joinToString {
-                "${it.type.name}|${it.bookId}|${it.sourceId}|${it.sourceKey}"
-            })
-        }
-
-        override suspend fun get(): List<DownloadItem>? = userDataDao.get(path)?.parseItems()
-
-        override fun getFlow(): Flow<List<DownloadItem>?> = userDataDao.getFlow(path).map {
-            it?.parseItems().orEmpty()
-        }
-
-        private fun String.parseItems(): List<DownloadItem> = split(",").mapNotNull { raw ->
-            val values = raw.split("|", limit = 4)
-            if (values.size < 2) return@mapNotNull null
-            val itemSourceId = values.getOrNull(2)?.trim()?.toIntOrNull() ?: sourceId
-            val itemSourceKey = values.getOrNull(3)?.trim().orEmpty().ifBlank {
-                sourceKey.takeIf { itemSourceId == sourceId }.orEmpty()
-            }
-            runCatching {
-                MutableDownloadItem(
-                    type = DownloadType.valueOf(values[0].trim()),
-                    bookId = values[1].trim(),
-                    bookInformationFlow = bookRepository.getBookInformationFlowForSource(
-                        id = values[1].trim(),
-                        sourceKey = itemSourceKey,
-                        sourceId = itemSourceId
-                    ),
-                    sourceId = itemSourceId,
-                    sourceKey = itemSourceKey
-                ).apply {
-                    progress = 1f
-                    state = DownloadItemState.COMPLETED
-                }
-            }.onFailure { error ->
-                Log.e("CompletedDownloadItemList", "无法解析下载记录：$raw", error)
-            }.getOrNull()
-        }
-    }
+    private data class DownloadItemKey(val type: DownloadType, val bookId: Identifier.Book)
 
     private val coroutineScope = CoroutineScope(Dispatchers.IO)
     private val observationJobs = mutableMapOf<DownloadItemKey, Job>()
-    private val completedBookListUserData = DownItemListUserData(
-        path = UserDataPath.CompletedDownloadBookList.path,
-        userDataDao = userDataDao,
-        bookRepository = bookRepository,
-        sourceId = webBookDataSourceProvider.value.id.toLegacyCompatibleSourceId(),
-        sourceKey = webBookDataSourceProvider.value.id.toString()
-    )
+
+    private fun completedDownloadData(source: Identifier.DataSource) =
+        userDataRepository.userData(UserDataPath.CompletedDownloadBookList, source)
+
+    private fun CompletedDownload.toItem(): DownloadItem? {
+        val downloadType = DownloadType.entries.firstOrNull { it.name == type } ?: return null
+        val source = bookRepository.findDataSourceForBook(bookId)?.id
+        return MutableDownloadItem(
+            type = downloadType,
+            bookId = bookId,
+            bookInformationFlow = bookRepository.getBookInformationFlow(bookId),
+            sourceId = source?.toLegacyCompatibleSourceId() ?: 0,
+            sourceKey = source?.toString().orEmpty()
+        ).apply {
+            progress = 1f
+            state = DownloadItemState.COMPLETED
+        }
+    }
     private val _downloadItemList = mutableStateListOf<DownloadItem>()
     val downloadItemIdList: List<DownloadItem> get() = _downloadItemList.toList()
     val downloadItemListFlow: Flow<List<DownloadItemSnapshot>> = snapshotFlow {
@@ -108,8 +67,9 @@ class DownloadProgressRepository @Inject constructor(
 
     init {
         coroutineScope.launch {
-            val completedBookList = completedBookListUserData.getOrDefault(emptyList())
             val currentDataSource = webBookDataSourceProvider.value
+            val completedBookList = completedDownloadData(currentDataSource.id).get().orEmpty()
+                .mapNotNull { it.toItem() }
             val defaultSourceId = currentDataSource.id.toLegacyCompatibleSourceId()
             val defaultSourceKey = currentDataSource.id.toString()
             val persistedTasks = downloadTaskRepository.getAll().mapNotNull { task ->
@@ -126,7 +86,7 @@ class DownloadProgressRepository @Inject constructor(
                 }
                 MutableDownloadItem(
                     type = DownloadType.CACHE,
-                    bookId = task.bookId,
+                    bookId = bookRepository.downloadBookId(task.bookId, taskSourceKey, task.sourceId),
                     bookInformationFlow = bookRepository.getBookInformationFlowForSource(
                         id = task.bookId,
                         sourceKey = taskSourceKey,
@@ -144,7 +104,7 @@ class DownloadProgressRepository @Inject constructor(
                 }
             }
             // 数据库中的任务状态是当前状态的权威来源，优先于已完成历史，避免旧记录覆盖重新开始的任务。
-            _downloadItemList.addAll((persistedTasks + completedBookList).distinct())
+            _downloadItemList.addAll((persistedTasks + completedBookList).distinctBy { it.key() })
         }
     }
 
@@ -153,18 +113,14 @@ class DownloadProgressRepository @Inject constructor(
      * 此时不启动状态监听，真正开始执行后由 CacheBookWork 接管并登记监听。
      */
     fun addCacheItem(
-        bookId: String,
+        bookId: Identifier.Book,
         sourceId: Int,
         sourceKey: String
     ): DownloadItem {
         val downloadItem = MutableDownloadItem(
             type = DownloadType.CACHE,
             bookId = bookId,
-            bookInformationFlow = bookRepository.getBookInformationFlowForSource(
-                id = bookId,
-                sourceKey = sourceKey,
-                sourceId = sourceId
-            ),
+            bookInformationFlow = bookRepository.getBookInformationFlow(bookId),
             sourceId = sourceId,
             sourceKey = sourceKey
         )
@@ -196,12 +152,12 @@ class DownloadProgressRepository @Inject constructor(
                         downloadItem.progress = 1f
                         downloadItem.state = DownloadItemState.COMPLETED
                         persistTask(downloadItem)
-                        completedBookListUserData.update(
-                            updater = { downloadItems ->
-                                downloadItems.filterNot { it == downloadItem } + downloadItem
-                            },
-                            default = emptyList()
-                        )
+                        bookRepository.findDataSourceForBook(downloadItem.bookId)?.id?.let { source ->
+                            val entry = CompletedDownload(downloadItem.type.name, downloadItem.bookId)
+                            completedDownloadData(source).update { items ->
+                                items.filterNot { it == entry } + entry
+                            }
+                        }
                         return@collect
                     }
                     progress < 0f && state != DownloadItemState.PAUSED -> {
@@ -224,17 +180,12 @@ class DownloadProgressRepository @Inject constructor(
         _downloadItemList.removeIf { it.key() == downloadItem.key() }
         if (downloadItem.type == DownloadType.CACHE) {
             coroutineScope.launch {
-                downloadTaskRepository.clear(downloadItem.sourceId, downloadItem.bookId)
+                downloadTaskRepository.clear(downloadItem.sourceId, downloadItem.bookId.id)
             }
         }
     }
 
-    private fun DownloadItem.key() = DownloadItemKey(
-        type = type,
-        bookId = bookId,
-        sourceId = sourceId,
-        sourceKey = sourceKey
-    )
+    private fun DownloadItem.key() = DownloadItemKey(type, bookId)
 
     private fun DownloadItem.toSnapshot() = DownloadItemSnapshot(
         item = this,
@@ -252,7 +203,7 @@ class DownloadProgressRepository @Inject constructor(
         val progress = downloadItem.progress.coerceIn(0f, 1f)
         downloadTaskRepository.updateItemState(
             sourceId = downloadItem.sourceId,
-            bookId = downloadItem.bookId,
+            bookId = downloadItem.bookId.id,
             state = when (downloadItem.state) {
                 DownloadItemState.RUNNING -> DownloadTaskStatus.RUNNING
                 DownloadItemState.PAUSED -> DownloadTaskStatus.PAUSED

@@ -3,6 +3,7 @@ package io.nightfish.lightnovelreader.api.content.component
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import io.nightfish.lightnovelreader.api.content.component.data.AbstractContentComponentData
+import io.nightfish.lightnovelreader.api.content.component.render.AbstractContentComponentRender
 import io.nightfish.lightnovelreader.api.identifier.Identifier
 
 /**

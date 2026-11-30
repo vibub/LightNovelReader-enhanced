@@ -1,9 +1,8 @@
 package indi.dmzz_yyhyy.lightnovelreader.ui.book.reader.content.scroll
 
-import indi.dmzz_yyhyy.lightnovelreader.data.content.component.SimpleTextComponent
 import indi.dmzz_yyhyy.lightnovelreader.ui.book.reader.content.ChapterContentUiState
 import io.nightfish.lightnovelreader.api.book.ChapterContent
-import io.nightfish.lightnovelreader.api.content.component.AbstractContentComponent
+import io.nightfish.lightnovelreader.api.content.component.data.AbstractContentComponentData
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
@@ -12,7 +11,7 @@ import kotlinx.serialization.json.JsonObject
 internal suspend fun prepareScrollChapter(
     chapter: ChapterContent,
     existing: ChapterContentUiState?,
-    createComponents: (JsonObject) -> List<AbstractContentComponent<*>>
+    createComponents: (JsonObject) -> List<AbstractContentComponentData>
 ): ChapterContentUiState = withContext(Dispatchers.Default) {
     val reusable = existing?.takeIf {
         it.id == chapter.id && it.sourceContent == chapter.content
@@ -25,12 +24,7 @@ internal suspend fun prepareScrollChapter(
     ChapterContentUiState(
         id = chapter.id,
         title = chapter.title,
-        content = reusable?.content ?: createComponents(chapter.content).also { components ->
-            // 在后台准备正文、段落及缓存 key，首次显示和预排版不再重复遍历整章。
-            components.filterIsInstance<SimpleTextComponent>().forEach {
-                it.preparedText.layoutKey
-            }
-        },
+        content = reusable?.content ?: createComponents(chapter.content),
         sourceContent = chapter.content,
         prevChapter = chapter.prevChapter,
         nextChapter = chapter.nextChapter

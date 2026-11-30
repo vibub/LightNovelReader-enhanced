@@ -1,5 +1,6 @@
 package indi.dmzz_yyhyy.lightnovelreader.data.storage
 
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -7,7 +8,7 @@ class BookStorageUsageTest {
     @Test
     fun totalBytesIncludesOfflineContentBytes() {
         val usage = BookStorageUsage(
-            bookId = "book",
+            bookId = Identifier.Book("test", "book"),
             bookInformationBytes = 100L,
             volumeBytes = 200L,
             chapterInformationBytes = 300L,
@@ -21,7 +22,7 @@ class BookStorageUsageTest {
     @Test
     fun oldStorageSnapshotWithoutOfflineContentKeepsExistingTotal() {
         val usage = BookStorageUsage(
-            bookId = "book",
+            bookId = Identifier.Book("test", "book"),
             bookInformationBytes = 100L,
             volumeBytes = 200L,
             chapterInformationBytes = 300L,

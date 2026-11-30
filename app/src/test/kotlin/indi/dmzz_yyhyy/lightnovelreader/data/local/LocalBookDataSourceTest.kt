@@ -5,6 +5,8 @@ import indi.dmzz_yyhyy.lightnovelreader.data.local.room.dao.BookVolumesDao
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.dao.ChapterContentDao
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.dao.UserReadingDataDao
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.UserReadingDataEntity
+import indi.dmzz_yyhyy.lightnovelreader.data.web.WebBookDataSourceProvider
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
@@ -25,6 +27,7 @@ class LocalBookDataSourceTest {
     fun concurrentUserReadingUpdatesDoNotOverwriteEachOther() {
         val dao = BlockingUserReadingDataDao()
         val dataSource = LocalBookDataSource(
+            sourceProvider = unusedDao(WebBookDataSourceProvider::class.java),
             bookInformationDao = unusedDao(BookInformationDao::class.java),
             bookVolumesDao = unusedDao(BookVolumesDao::class.java),
             chapterContentDao = unusedDao(ChapterContentDao::class.java),
@@ -74,7 +77,7 @@ class LocalBookDataSourceTest {
                 lastReadTime = LocalDateTime.MIN,
                 totalReadTime = 0,
                 readingProgress = 0f,
-                lastReadChapterId = "",
+                lastReadChapterId = null,
                 lastReadChapterTitle = "",
                 currentChapterReadingProgressMap = emptyMap(),
                 maxChapterReadingProgressMap = emptyMap()
@@ -87,14 +90,14 @@ class LocalBookDataSourceTest {
         private val insertCount = AtomicInteger()
 
         override suspend fun insert(
-            id: String,
+            id: Identifier.Book,
             lastReadTime: LocalDateTime,
             totalReadTime: Int,
             readingProgress: Float,
-            lastReadChapterId: String,
+            lastReadChapterId: Identifier.Chapter?,
             lastReadChapterTitle: String,
-            currentChapterReadingProgressMap: Map<String, Float>,
-            maxChapterReadingProgressMap: Map<String, Float>
+            currentChapterReadingProgressMap: Map<Identifier.Chapter, Float>,
+            maxChapterReadingProgressMap: Map<Identifier.Chapter, Float>
         ) {
             val entity = UserReadingDataEntity(
                 id = id,
@@ -117,23 +120,23 @@ class LocalBookDataSourceTest {
             stored.set(userReading)
         }
 
-        override suspend fun getEntity(id: String): UserReadingDataEntity? {
+        override suspend fun getEntity(id: Identifier.Book): UserReadingDataEntity? {
             if (readCount.incrementAndGet() == 2) secondReadStarted.countDown()
             return stored.get()
         }
 
-        override fun getEntityFlow(id: String): Flow<UserReadingDataEntity?> = flowOf(stored.get())
+        override fun getEntityFlow(id: Identifier.Book): Flow<UserReadingDataEntity?> = flowOf(stored.get())
 
-        override suspend fun getAll(): List<UserReadingDataEntity> = listOf(stored.get())
+        override suspend fun getAll(namespace: String): List<UserReadingDataEntity> = listOf(stored.get())
 
-        override suspend fun deleteByIds(ids: List<String>) = Unit
+        override suspend fun deleteByIds(ids: List<Identifier.Book>) = Unit
 
-        override suspend fun clear() = Unit
+        override suspend fun clear(namespace: String) = Unit
     }
 
     companion object {
-        private const val BOOK_ID = "book"
-        private const val CHAPTER_ID = "chapter"
+        private val BOOK_ID = Identifier.Book("test", "book")
+        private val CHAPTER_ID = Identifier.Chapter("test", "chapter")
 
         @Suppress("UNCHECKED_CAST")
         private fun <T> unusedDao(type: Class<T>): T = Proxy.newProxyInstance(

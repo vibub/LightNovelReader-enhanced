@@ -73,7 +73,7 @@ class UpdateCheckRepository @Inject constructor(
 
     init {
         coroutineScope.launch {
-            if (userDataRepository.booleanUserData(UserDataPath.Settings.App.AutoCheckUpdate.path)
+            if (userDataRepository.userData(UserDataPath.Settings.App.AutoCheckUpdate)
                     .getOrDefault(true)
             )
                 check()
@@ -89,8 +89,9 @@ class UpdateCheckRepository @Inject constructor(
     fun check() {
         if (checkJob != null && checkJob!!.isActive) return
         checkJob = coroutineScope.launch {
-            val updateChannelKey = userDataRepository.stringUserData(UserDataPath.Settings.App.UpdateChannel.path).get() ?: MenuOptions.UpdateChannelOptions.DEVELOPMENT
-            // 本 fork 仅使用 GitHub 发布渠道，忽略已保存的分发平台设置
+            val updateChannelKey = userDataRepository.userData(UserDataPath.Settings.App.UpdateChannel)
+                .get()?.takeUnless { it == "CI" } ?: MenuOptions.UpdateChannelOptions.DEVELOPMENT
+            // 增强版只查询 GitHub 发布渠道。
             val distributionPlatform = MenuOptions.UpdatePlatformOptions.GitHub
             Log.i("UpdateChecker", "Checking for updates from $distributionPlatform/$updateChannelKey")
             release = null

@@ -2,9 +2,11 @@ package io.nightfish.lightnovelreader.api.content.component
 
 import android.content.Context
 import io.nightfish.lightnovelreader.api.content.component.data.AbstractContentComponentData
-import io.nightfish.lightnovelreader.api.content.component.data.TextData
+import io.nightfish.lightnovelreader.api.content.component.data.cap.TextData
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 import io.nightfish.lightnovelreader.api.identifier.ofAppId
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -24,9 +26,21 @@ import org.dom4j.Element
 @Serializable
 data class SimpleTextComponentData(
     val text: String,
-    val styleRanges: List<SimpleTextStyleRange> = emptyList()
+    val styleRanges: List<SimpleTextStyleRange> = emptyList(),
+    @Transient internal val startsParagraphLayout: Boolean = true,
+    @Transient internal val endsParagraphLayout: Boolean = true
 ) : AbstractContentComponentData(), TextData<SimpleTextComponentData> {
     override val id = Companion.id
+
+    /** 是否保留首段缩进和段前间距，仅用于排版。 */
+    fun startsParagraph(): Boolean = startsParagraphLayout
+
+    /** 是否保留末段的段后间距，仅用于排版。 */
+    fun endsParagraph(): Boolean = endsParagraphLayout
+
+    /** 返回指定段落边界的排版副本，不改变序列化的正文结构。 */
+    fun withParagraphBoundaries(starts: Boolean, ends: Boolean): SimpleTextComponentData =
+        copy(startsParagraphLayout = starts, endsParagraphLayout = ends)
     override fun toJsonElement(): JsonElement = Json.encodeToJsonElement(this)
 
     override fun processText(processor: (text: String) -> String): SimpleTextComponentData {
@@ -45,7 +59,7 @@ data class SimpleTextComponentData(
     /** [SimpleTextComponentData] 工厂方法和常量集合 */
     companion object {
         /** 简单文本组件的唯一标识 */
-        val id = "simple_text".ofAppId()
+        val id = "simple_text".ofAppId(Identifier::ContentComponent)
         /** 默认 JSON 序列化器 */
         val jsonSerializer = object: ComponentDataJsonElementSerializer<SimpleTextComponentData> {
             override fun toJsonElement(data: SimpleTextComponentData): JsonElement = Json.encodeToJsonElement(data)

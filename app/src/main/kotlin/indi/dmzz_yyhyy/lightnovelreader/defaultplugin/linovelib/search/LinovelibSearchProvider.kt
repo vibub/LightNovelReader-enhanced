@@ -1,20 +1,23 @@
 package indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.search
 
+import android.content.res.Resources
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
+import com.github.michaelbull.result.Err
+import com.github.michaelbull.result.Ok
+import com.github.michaelbull.result.Result
+import indi.dmzz_yyhyy.lightnovelreader.R
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.LinovelibConstants
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.book.LinovelibWebsiteDataSource
-import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.net.LinovelibBlockedException
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.net.LinovelibJsoup
+import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.net.linovelibUserMessage
 import io.nightfish.lightnovelreader.api.book.BookInformation
-import io.nightfish.lightnovelreader.api.util.Cache
-import io.nightfish.lightnovelreader.api.util.local
-import io.nightfish.lightnovelreader.api.web.search.AbstractSearchProvider
-import io.nightfish.lightnovelreader.api.web.search.SearchResult
-import io.nightfish.lightnovelreader.api.web.search.SearchType
+import io.nightfish.lightnovelreader.api.error.WebRequestError
+import io.nightfish.lightnovelreader.api.web.BookPageResult
+import io.nightfish.lightnovelreader.api.web.OptionValues
+import io.nightfish.lightnovelreader.api.web.PageBook
+import io.nightfish.lightnovelreader.api.web.search.SearchProvider
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOn
 import org.jsoup.Jsoup
 import java.net.URI
 import java.net.URLDecoder
@@ -31,11 +34,10 @@ data class LinovelibWebSearchPage(
 class LinovelibSearchProvider(
     private val jsoup: LinovelibJsoup,
     private val websiteDataSource: LinovelibWebsiteDataSource,
-    private val cache: Cache
-) : AbstractSearchProvider() {
-    init {
-        registerSearchType(SEARCH_BY_NAME, "按书名搜索".local(), "请输入书本名称".local())
-    }
+    private val resources: Resources
+) : SearchProvider {
+    @Composable
+    override fun getSearchTip(settings: OptionValues) = stringResource(R.string.explore_search_title_hint)
 
     /** null 表示尚未识别到当前页结果，不能把验证页或其他页当成空结果。 */
     fun parseWebSearchPage(request: LinovelibWebSearchRequest, url: String, html: String): LinovelibWebSearchPage? {
@@ -93,15 +95,18 @@ class LinovelibSearchProvider(
         )
     }
 
-    override fun search(searchType: SearchType, keyword: String): Flow<SearchResult> = flow {
-        val trimmedKeyword = keyword.trim()
-        if (trimmedKeyword.isBlank()) {
-            emit(SearchResult.Empty())
-            return@flow
-        }
-        val request = LinovelibWebSearchRequest(0, trimmedKeyword)
-        val url = LinovelibConstants.desktopSearchRequestUrl(trimmedKeyword)
-        try {
+    override suspend fun loadPage(
+        keyword: String,
+        settings: OptionValues,
+        filters: OptionValues,
+        cursor: String?
+    ): Result<BookPageResult, WebRequestError> {
+        val query = keyword.trim()
+        if (query.isEmpty()) return Ok(BookPageResult.Page(emptyList(), null))
+        val page = cursor?.toIntOrNull() ?: 1
+        val request = LinovelibWebSearchRequest(0, query, page)
+        val url = LinovelibConstants.desktopSearchRequestUrl(query, page)
+        return try {
             val document = jsoup.getDocument(
                 url = url,
                 referer = LinovelibConstants.BASE_URL,
@@ -111,25 +116,19 @@ class LinovelibSearchProvider(
             )
             val result = parseWebSearchPage(request, url, document.outerHtml())
                 ?: error("Linovelib 未返回可识别的搜索结果")
-            if (result.books.isEmpty()) {
-                emit(SearchResult.Empty())
-            } else {
-                result.books.forEach { book ->
-                    cache.cache(book.id.hashCode(), book)
-                    emit(SearchResult.MultipleBook(book.id))
-                }
-                emit(SearchResult.End())
-            }
-        } catch (_: LinovelibBlockedException) {
-            emit(SearchResult.Error(LinovelibConstants.SEARCH_BLOCKED_MESSAGE))
-        } catch (throwable: Throwable) {
-            if (throwable is CancellationException) throw throwable
-            emit(SearchResult.Error(throwable))
+            Ok(result.toBookPage())
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Err(WebRequestError(
+                resources.getString(R.string.search_error_title),
+                error.linovelibUserMessage(resources) ?: resources.getString(R.string.linovelib_search_load_failed),
+                error
+            ))
         }
-    }.flowOn(Dispatchers.IO)
+    }
 
     companion object {
-        private const val SEARCH_BY_NAME = "articlename"
         private const val PAGE_SIZE = 20
 
         private fun parseSearchAddress(url: String): Pair<String, Int>? = runCatching {
@@ -155,3 +154,9 @@ class LinovelibSearchProvider(
         }.getOrNull()
     }
 }
+
+// 分页列表直接使用网页摘要，不把摘要写进书籍详情缓存。
+internal fun LinovelibWebSearchPage.toBookPage() = BookPageResult.Page(
+    books = books.map { PageBook(it.id, Ok(it)) },
+    nextCursor = (page + 1).toString().takeIf { hasNextPage && books.isNotEmpty() }
+)

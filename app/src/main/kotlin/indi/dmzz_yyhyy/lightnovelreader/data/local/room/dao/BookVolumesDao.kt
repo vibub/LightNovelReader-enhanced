@@ -5,22 +5,24 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
+import indi.dmzz_yyhyy.lightnovelreader.data.local.room.converter.ListConverter
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.ChapterInformationEntity
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.VolumeEntity
+import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.unscopedCacheBook
 import io.nightfish.lightnovelreader.api.book.BookVolumes
 import io.nightfish.lightnovelreader.api.book.ChapterInformation
 import io.nightfish.lightnovelreader.api.book.Volume
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 
 @Dao
 interface BookVolumesDao {
     @Query(
-        "replace into volume " +
-            "(source_id, book_id, volume_id, volume_title, chapter_id_list, volume_index) " +
-            "values (-1, :bookId, :volumeId, :volumeTitle, :chapterIds, :index)"
+        "replace into volume (book_id, volume_id, volume_title, chapter_id_list, volume_index)" +
+                " values (:bookId, :volumeId, :volumeTitle, :chapterIds, :index)"
     )
     suspend fun insertVolume(
-        bookId: String,
-        volumeId: String,
+        bookId: Identifier.Book,
+        volumeId: Identifier.Volume,
         volumeTitle: String,
         chapterIds: String,
         index: Int
@@ -33,159 +35,90 @@ interface BookVolumesDao {
     suspend fun insertChapterInformation(chapterInformationEntity: ChapterInformationEntity)
 
     @Query("select id, title from chapter_information where id = :id limit 1")
-    suspend fun getChapterInformation(id: String): ChapterInformation?
+    suspend fun getChapterInformation(id: Identifier.Chapter): ChapterInformation?
 
-    @Query(
-        "select * from chapter_information " +
-            "where source_id = :sourceId and book_id = :bookId and id = :id"
-    )
-    suspend fun getChapterInformationEntity(
-        sourceId: Int,
-        bookId: String,
-        id: String
-    ): ChapterInformationEntity?
+    @Query("select * from chapter_information where id = :id limit 1")
+    suspend fun getChapterInformationEntity(id: Identifier.Chapter): ChapterInformationEntity?
 
-    @Query(
-        "select * from chapter_information " +
-            "where source_id = :sourceId and book_id = '' and id = :id limit 1"
-    )
-    suspend fun getUnscopedChapterInformationEntity(
-        sourceId: Int,
-        id: String
-    ): ChapterInformationEntity?
-
-    @Query(
-        "select * from chapter_information " +
-            "where source_id = -1 and (book_id = :bookId or book_id = '') and id = :id " +
-            "order by case when book_id = :bookId then 0 else 1 end limit 1"
-    )
-    suspend fun getLegacyChapterInformationEntity(
-        bookId: String,
-        id: String
-    ): ChapterInformationEntity?
+    @Query("select id, title from chapter_information where book_id = :bookId and id = :id")
+    suspend fun getChapterInformation(bookId: Identifier.Book, id: Identifier.Chapter): ChapterInformation?
 
     @Transaction
-    suspend fun insertVolume(bookId: String, volumes: BookVolumes) {
-        insertVolume(VolumeEntity.LEGACY_SOURCE_ID, bookId, volumes)
-    }
+    suspend fun getChapterInformationForBook(bookId: Identifier.Book, id: Identifier.Chapter): ChapterInformation? =
+        getChapterInformation(bookId, id) ?: getChapterInformation(unscopedCacheBook(id.namespace), id)
 
     @Transaction
-    suspend fun insertVolume(sourceId: Int, bookId: String, volumes: BookVolumes) {
-        deleteSourceBookMetadata(sourceId, bookId)
+    suspend fun insertVolume(bookId: Identifier.Book, volumes: BookVolumes) {
+        deleteSourceBookMetadata(bookId)
         volumes.volumes.forEachIndexed { index, volume ->
             insertVolume(
-                VolumeEntity(
-                    bookId = bookId,
-                    volumeId = volume.volumeId,
-                    volumeTitle = volume.volumeTitle,
-                    chapterIds = volume.chapters.map { it.id },
-                    index = index,
-                    sourceId = sourceId
-                )
+                bookId,
+                volume.volumeId,
+                volume.volumeTitle,
+                ListConverter.chapterListToString(volume.chapters.map { it.id }),
+                index
             )
             volume.chapters.forEach {
-                insertChapterInformation(
-                    ChapterInformationEntity(
-                        id = it.id,
-                        title = it.title,
-                        bookId = bookId,
-                        sourceId = sourceId
-                    )
-                )
+                insertChapterInformation(ChapterInformationEntity(it.id, it.title, bookId))
             }
         }
     }
 
-    @Query("select * from volume where source_id = -1 and volume_id = :volumeId limit 1")
-    suspend fun getVolumeEntity(volumeId: String): VolumeEntity?
-
-    @Query(
-        "select * from volume " +
-            "where source_id = :sourceId and book_id = :bookId and volume_id = :volumeId"
-    )
-    suspend fun getVolumeEntity(
-        sourceId: Int,
-        bookId: String,
-        volumeId: String
-    ): VolumeEntity?
+    @Query("select * from volume where volume_id = :volumeId limit 1")
+    suspend fun getVolumeEntity(volumeId: Identifier.Volume): VolumeEntity?
 
     @Query("select * from volume where book_id = :bookId")
-    suspend fun getVolumeEntitiesByBookId(bookId: String): List<VolumeEntity>
-
-    @Query(
-        "select * from volume where source_id = :sourceId and book_id = :bookId"
-    )
-    suspend fun getVolumeEntitiesBySourceAndBook(
-        sourceId: Int,
-        bookId: String
-    ): List<VolumeEntity>
+    suspend fun getVolumeEntitiesByBookId(bookId: Identifier.Book): List<VolumeEntity>
 
     @Query("select * from volume where book_id in (:bookIds)")
-    suspend fun getVolumeEntitiesByBookIds(bookIds: List<String>): List<VolumeEntity>
+    suspend fun getVolumeEntitiesByBookIds(bookIds: List<Identifier.Book>): List<VolumeEntity>
 
     @Transaction
-    suspend fun getBookVolumes(bookId: String): BookVolumes =
-        getBookVolumes(VolumeEntity.LEGACY_SOURCE_ID, bookId)
-
-    @Transaction
-    suspend fun getBookVolumes(sourceId: Int, bookId: String): BookVolumes {
-        val volumeEntities = getVolumeEntitiesBySourceAndBook(sourceId, bookId).ifEmpty {
-            if (sourceId == VolumeEntity.LEGACY_SOURCE_ID) emptyList()
-            else getVolumeEntitiesBySourceAndBook(VolumeEntity.LEGACY_SOURCE_ID, bookId)
-        }
+    suspend fun getBookVolumes(bookId: Identifier.Book): BookVolumes? {
+        val volumes = getVolumeEntitiesByBookId(bookId)
+        if (volumes.isEmpty()) return null
         return BookVolumes(
             bookId,
-            volumeEntities.sortedBy { it.index }.map { volumeEntity ->
-                Volume(
-                    volumeEntity.volumeId,
-                    volumeEntity.volumeTitle,
-                    volumeEntity.chapterIds.map { chapterId ->
-                        getChapterInformationForSource(sourceId, bookId, chapterId)
-                            ?: ChapterInformation("", "")
-                    }
-                )
-            }
-        )
+            volumes
+                .sortedBy { it.index }
+                .map { volumeEntity ->
+                    Volume(
+                        volumeEntity.volumeId,
+                        volumeEntity.volumeTitle,
+                        volumeEntity.chapterIds.map {
+                            getChapterInformationForBook(bookId, it) ?: ChapterInformation(it, "")
+                        })
+                })
     }
 
-    @Transaction
-    suspend fun getChapterInformationForSource(
-        sourceId: Int,
-        bookId: String,
-        chapterId: String
-    ): ChapterInformation? = getChapterInformationEntity(sourceId, bookId, chapterId)
-        ?.toChapterInformation()
-        ?: getUnscopedChapterInformationEntity(sourceId, chapterId)?.toChapterInformation()
-        ?: getLegacyChapterInformationEntity(bookId, chapterId)?.toChapterInformation()
+    @Query("delete from volume where book_id = :bookId")
+    suspend fun deleteVolumes(bookId: Identifier.Book)
 
-    @Query("delete from volume")
-    suspend fun clearVolumes()
-
-    @Query("delete from volume where source_id = :sourceId and book_id = :bookId")
-    suspend fun deleteVolumes(sourceId: Int, bookId: String)
-
-    @Query("delete from chapter_information where source_id = :sourceId and book_id = :bookId")
-    suspend fun deleteChapterInformation(sourceId: Int, bookId: String)
+    @Query("delete from chapter_information where book_id = :bookId")
+    suspend fun deleteChapterInformation(bookId: Identifier.Book)
 
     @Transaction
-    suspend fun deleteSourceBookMetadata(sourceId: Int, bookId: String) {
-        deleteVolumes(sourceId, bookId)
-        deleteChapterInformation(sourceId, bookId)
+    suspend fun deleteSourceBookMetadata(bookId: Identifier.Book) {
+        deleteVolumes(bookId)
+        deleteChapterInformation(bookId)
     }
+
+    @Query("delete from volume WHERE book_id GLOB 'book:' || :namespace || ':*'")
+    suspend fun clearVolumes(namespace: String)
 
     @Query("delete from volume where book_id in (:bookIds)")
-    suspend fun deleteByBookIds(bookIds: List<String>)
+    suspend fun deleteByBookIds(bookIds: List<Identifier.Book>)
 
-    @Query("delete from chapter_information")
-    suspend fun clearChapterInformation()
+    @Query("delete from chapter_information WHERE id GLOB 'chapter:' || :namespace || ':*'")
+    suspend fun clearChapterInformation(namespace: String)
 
     @Query("delete from chapter_information where id in (:chapterIds)")
-    suspend fun deleteChapterInformationByIds(chapterIds: List<String>)
+    suspend fun deleteChapterInformationByIds(chapterIds: List<Identifier.Chapter>)
 
     @Transaction
-    suspend fun clear() {
-        clearVolumes()
-        clearChapterInformation()
+    suspend fun clear(namespace: String) {
+        clearVolumes(namespace)
+        clearChapterInformation(namespace)
     }
 
     @Transaction
@@ -202,11 +135,9 @@ interface BookVolumesDao {
         }
     }
 
-    @Query("select * from chapter_information")
-    suspend fun getAllChapterInformationEntities(): List<ChapterInformationEntity>
+    @Query("select * from chapter_information WHERE id GLOB 'chapter:' || :namespace || ':*'")
+    suspend fun getAllChapterInformationEntities(namespace: String): List<ChapterInformationEntity>
 
-    @Query("select * from volume")
-    suspend fun getAllVolumeEntities(): List<VolumeEntity>
+    @Query("select * from volume WHERE book_id GLOB 'book:' || :namespace || ':*'")
+    suspend fun getAllVolumeEntities(namespace: String): List<VolumeEntity>
 }
-
-private fun ChapterInformationEntity.toChapterInformation() = ChapterInformation(id, title)

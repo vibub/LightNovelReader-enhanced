@@ -23,6 +23,7 @@ local.properties
 /proxy/build/**
 /compiler/build/**
 /ktor-browser/build/**
+/app-compiler/build/**
 /build/**
 /artifacts/
 

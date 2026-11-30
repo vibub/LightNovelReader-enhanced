@@ -2,6 +2,7 @@ package indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.explore
 
 import android.net.Uri
 import androidx.core.net.toUri
+import indi.dmzz_yyhyy.lightnovelreader.R
 import indi.dmzz_yyhyy.lightnovelreader.data.explore.RefreshableExploreTapPageDataSource
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.LinovelibConstants
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.book.LinovelibWebsiteDataSource
@@ -9,6 +10,7 @@ import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.net.LinovelibJso
 import io.nightfish.lightnovelreader.api.explore.ExploreBooksRow
 import io.nightfish.lightnovelreader.api.explore.ExploreDisplayBook
 import io.nightfish.lightnovelreader.api.web.explore.AbstractDefaultExplorePageProvider
+import io.nightfish.lightnovelreader.api.web.explore.ExploreExpandedPage
 import io.nightfish.lightnovelreader.api.web.explore.ExploreTapPageDataSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -19,14 +21,18 @@ import org.jsoup.nodes.Document
 class LinovelibExplorePageProvider internal constructor(
     private val homepageLoader: LinovelibExploreHomepageLoader,
     loadFilterDocument: suspend (String) -> Document,
-    private val filterDocumentLoader: LinovelibFilterDocumentLoader? = null
+    private val filterDocumentLoader: LinovelibFilterDocumentLoader? = null,
+    private val filterTitle: (() -> String)? = null
 ) : AbstractDefaultExplorePageProvider() {
     private val filterPageCache = LinovelibFilterPageCache(loadFilterDocument)
-    constructor(jsoup: LinovelibJsoup, getString: (Int) -> String) : this(jsoup, LinovelibFilterDocumentLoader(jsoup, getString))
+    constructor(jsoup: LinovelibJsoup, getString: (Int) -> String) : this(
+        jsoup, LinovelibFilterDocumentLoader(jsoup, getString), getString
+    )
 
     private constructor(
         jsoup: LinovelibJsoup,
-        filterDocumentLoader: LinovelibFilterDocumentLoader
+        filterDocumentLoader: LinovelibFilterDocumentLoader,
+        getString: (Int) -> String
     ) : this(
         homepageLoader = LinovelibExploreHomepageLoader(
             loadDesktopSnapshot = {
@@ -42,7 +48,8 @@ class LinovelibExplorePageProvider internal constructor(
         ),
         // 移动 HTTP 优先；仅真实验证文档转交同源移动 WebView，不补抓单本详情。
         loadFilterDocument = filterDocumentLoader::loadDocument,
-        filterDocumentLoader = filterDocumentLoader
+        filterDocumentLoader = filterDocumentLoader,
+        filterTitle = { getString(R.string.explore_filter_title) }
     )
 
     init {
@@ -58,16 +65,19 @@ class LinovelibExplorePageProvider internal constructor(
         }
     }
 
+    @Volatile
+    private var publishingHousePages: Map<String, ExploreExpandedPage> = emptyMap()
+
+    override val exploreExpandedPages: Map<String, ExploreExpandedPage>
+        get() = super.exploreExpandedPages + publishingHousePages
+
     internal fun registerPublishingHousePages(publishingHouses: List<LinovelibExplorePublishingHouse>) {
-        exploreExpandedPageDataSourceMap.clear()
-        publishingHouses.forEach { publishingHouse ->
-            registerExpandedPageDataSource(
-                id = publishingHouse.expandedPageDataSourceId,
-                exploreExpandedPageDataSource = LinovelibFilterPageDataSource(
-                    initialPublishingHouse = publishingHouse.title,
-                    pageCache = filterPageCache,
-                    filterDocumentLoader = filterDocumentLoader
-                )
+        publishingHousePages = publishingHouses.associate { publishingHouse ->
+            publishingHouse.expandedPageDataSourceId to LinovelibFilterPageDataSource(
+                initialPublishingHouse = publishingHouse.title,
+                pageCache = filterPageCache,
+                filterDocumentLoader = filterDocumentLoader,
+                title = filterTitle?.invoke() ?: publishingHouse.title
             )
         }
     }
@@ -127,7 +137,7 @@ private fun List<LinovelibWebsiteDataSource.LinovelibExploreBook>.toExploreDispl
     map { book ->
         val coverUrl = book.coverUrl.ifBlank { inferLinovelibCoverUrl(book.id) }
         ExploreDisplayBook(
-            id = book.id,
+            id = LinovelibConstants.bookIdentifier(book.id),
             title = book.title,
             author = book.author,
             coverUri = LinovelibJsoup.normalizeCoverUrl(coverUrl)

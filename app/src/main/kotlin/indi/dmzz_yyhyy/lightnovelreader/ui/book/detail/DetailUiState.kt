@@ -1,5 +1,6 @@
 package indi.dmzz_yyhyy.lightnovelreader.ui.book.detail
 
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -20,13 +21,13 @@ interface DetailUiState {
     val bookmarkUiState: DetailBookmarkUiState
     val isLinovelibSource: Boolean
     val isCached: Boolean
-    val chapterDownloadStates: Map<String, ChapterDownloadState>
+    val chapterDownloadStates: Map<Identifier.Chapter, ChapterDownloadState>
     val downloadItem: DownloadItem?
     val isInBookshelf: Boolean
 }
 
 data class DetailBookmarkUiState(
-    val chapterId: String = "",
+    val chapterId: Identifier.Chapter? = null,
     val chapterTitle: String = "",
     val syncState: String = ""
 )
@@ -38,7 +39,7 @@ class MutableDetailUiState: DetailUiState {
     override var bookmarkUiState by mutableStateOf(DetailBookmarkUiState())
     override var isLinovelibSource by mutableStateOf(false)
     override var isCached: Boolean by mutableStateOf(false)
-    override var chapterDownloadStates: Map<String, ChapterDownloadState> by mutableStateOf(emptyMap())
+    override var chapterDownloadStates: Map<Identifier.Chapter, ChapterDownloadState> by mutableStateOf(emptyMap())
     override var downloadItem: DownloadItem? by mutableStateOf(null)
     override var isInBookshelf: Boolean by mutableStateOf(false)
 }

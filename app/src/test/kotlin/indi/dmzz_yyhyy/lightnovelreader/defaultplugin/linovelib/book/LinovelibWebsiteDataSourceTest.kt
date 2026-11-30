@@ -4,7 +4,8 @@ import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.LinovelibConstan
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.net.LinovelibJsoup
 import io.nightfish.lightnovelreader.api.book.ChapterInformation
 import io.nightfish.lightnovelreader.api.book.Volume
-import io.nightfish.lightnovelreader.api.content.component.ImageComponentData
+import io.nightfish.lightnovelreader.api.content.component.data.ImageComponentData
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 import io.nightfish.lightnovelreader.api.content.component.SimpleTextStyleRange
 import kotlinx.coroutines.runBlocking
 import org.jsoup.Jsoup
@@ -182,7 +183,7 @@ class LinovelibWebsiteDataSourceTest {
         assertFalse(isUsableLinovelibCatalog(emptyList()))
         assertFalse(
             isUsableLinovelibCatalog(
-                listOf(Volume("2890_0", "正文", emptyList()))
+                listOf(Volume(Identifier.Volume(LinovelibConstants.SOURCE_ID.sourceNamespace, "2890_0"), "正文", emptyList()))
             )
         )
     }
@@ -193,9 +194,14 @@ class LinovelibWebsiteDataSourceTest {
             isUsableLinovelibCatalog(
                 listOf(
                     Volume(
-                        volumeId = "2890_0",
+                        volumeId = Identifier.Volume(LinovelibConstants.SOURCE_ID.sourceNamespace, "2890_0"),
                         volumeTitle = "正文",
-                        chapters = listOf(ChapterInformation("142735", "插图"))
+                        chapters = listOf(
+                            ChapterInformation(
+                                Identifier.Chapter(LinovelibConstants.SOURCE_ID.sourceNamespace, "142735"),
+                                "插图"
+                            )
+                        )
                     )
                 )
             )
@@ -253,7 +259,7 @@ class LinovelibWebsiteDataSourceTest {
         }
 
         assertEquals("义妹生活 8", volumes.single().volumeTitle)
-        assertEquals(listOf("186487", "186488", "186489"), volumes.single().chapters.map { it.id })
+        assertEquals(listOf("186487", "186488", "186489"), volumes.single().chapters.map { it.id.id })
         assertEquals("序幕 浅村悠太", volumes.single().chapters[1].title)
     }
 
@@ -281,7 +287,7 @@ class LinovelibWebsiteDataSourceTest {
         }
 
         assertEquals("我们不可能成为恋人！绝对不行。 1", volumes.single().volumeTitle)
-        assertEquals(listOf("129093", "129094", "129095"), volumes.single().chapters.map { it.id })
+        assertEquals(listOf("129093", "129094", "129095"), volumes.single().chapters.map { it.id.id })
     }
 
     @Test
@@ -302,7 +308,7 @@ class LinovelibWebsiteDataSourceTest {
 
         val volumes = dataSource.parseVolumes(document, "2890") { _, _ -> null }
 
-        assertEquals(listOf("186487", "186489"), volumes.single().chapters.map { it.id })
+        assertEquals(listOf("186487", "186489"), volumes.single().chapters.map { it.id.id })
     }
 
     @Test
@@ -326,7 +332,7 @@ class LinovelibWebsiteDataSourceTest {
             "186490"
         }
 
-        assertEquals(listOf("186489", "186490"), volumes.single().chapters.map { it.id })
+        assertEquals(listOf("186489", "186490"), volumes.single().chapters.map { it.id.id })
         assertEquals("尾声 浅村悠太", volumes.single().chapters[1].title)
     }
 
@@ -351,7 +357,7 @@ class LinovelibWebsiteDataSourceTest {
 
         val volumes = dataSource.parseVolumes(document, "2890") { _, _ -> error("不应解析缺失章节") }
 
-        assertEquals(listOf("186487", "186489"), volumes.single().chapters.map { it.id })
+        assertEquals(listOf("186487", "186489"), volumes.single().chapters.map { it.id.id })
     }
 
     @Test
@@ -384,8 +390,8 @@ class LinovelibWebsiteDataSourceTest {
             "186488"
         }
 
-        assertEquals(listOf("186487", "186488"), volumes[0].chapters.map { it.id })
-        assertEquals(listOf("186489"), volumes[1].chapters.map { it.id })
+        assertEquals(listOf("186487", "186488"), volumes[0].chapters.map { it.id.id })
+        assertEquals(listOf("186489"), volumes[1].chapters.map { it.id.id })
     }
 
     @Test
@@ -412,7 +418,7 @@ class LinovelibWebsiteDataSourceTest {
             }
         }
 
-        assertEquals(listOf("186487", "186488", "186489"), volumes.single().chapters.map { it.id })
+        assertEquals(listOf("186487", "186488", "186489"), volumes.single().chapters.map { it.id.id })
         assertEquals("序幕 浅村悠太", volumes.single().chapters[0].title)
         assertEquals("序幕 绫濑沙季", volumes.single().chapters[1].title)
     }

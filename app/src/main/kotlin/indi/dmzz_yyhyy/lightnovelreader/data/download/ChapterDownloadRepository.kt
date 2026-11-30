@@ -3,6 +3,7 @@ package indi.dmzz_yyhyy.lightnovelreader.data.download
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.dao.ChapterContentDao
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.dao.ChapterDownloadDao
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.ChapterDownloadEntity
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import javax.inject.Inject
@@ -13,20 +14,20 @@ class ChapterDownloadRepository @Inject constructor(
     private val chapterDownloadDao: ChapterDownloadDao,
     private val chapterContentDao: ChapterContentDao
 ) {
-    fun getStatesFlow(sourceId: Int, bookId: String): Flow<Map<String, ChapterDownloadState>> =
+    fun getStatesFlow(sourceId: Int, bookId: Identifier.Book): Flow<Map<String, ChapterDownloadState>> =
         combine(
-            chapterDownloadDao.getByBookFlow(sourceId, bookId),
-            chapterContentDao.getIdsFlow(sourceId, bookId)
+            chapterDownloadDao.getByBookFlow(sourceId, bookId.id),
+            chapterContentDao.getIdsFlow(bookId)
         ) { entities, cachedIds ->
-            val cachedIdSet = cachedIds.toSet()
+            val cachedIdSet = cachedIds.map { it.id }.toSet()
             entities.associate { entity ->
                 entity.chapterId to entity.toState(cachedIdSet)
             }
         }
 
-    suspend fun getStates(sourceId: Int, bookId: String): Map<String, ChapterDownloadState> {
-        val cachedIds = chapterContentDao.getIds(sourceId, bookId).toSet()
-        return chapterDownloadDao.getByBook(sourceId, bookId).associate { entity ->
+    suspend fun getStates(sourceId: Int, bookId: Identifier.Book): Map<String, ChapterDownloadState> {
+        val cachedIds = chapterContentDao.getIds(bookId).map { it.id }.toSet()
+        return chapterDownloadDao.getByBook(sourceId, bookId.id).associate { entity ->
             entity.chapterId to entity.toState(cachedIds)
         }
     }
@@ -37,27 +38,22 @@ class ChapterDownloadRepository @Inject constructor(
      * 迁移后删除 legacy 行，避免不同数据源再次共享同一份章节正文。
      */
     suspend fun migrateLegacyCachedChapters(
-        sourceId: Int,
-        bookId: String,
-        chapterIds: List<String>
+        bookId: Identifier.Book,
+        chapterIds: List<Identifier.Chapter>
     ) {
-        chapterContentDao.migrateLegacyCachedChapterIds(
-            sourceId = sourceId,
-            bookId = bookId,
-            chapterIds = chapterIds
-        )
+        chapterContentDao.migrateLegacyCachedChapterIds(bookId, chapterIds)
     }
 
     suspend fun queue(
         sourceId: Int,
-        bookId: String,
-        chapterIds: List<String>,
+        bookId: Identifier.Book,
+        chapterIds: List<Identifier.Chapter>,
         forceRefresh: Boolean = false
     ): List<String> {
-        val ids = chapterIds.map(String::trim).filter(String::isNotBlank).distinct()
+        val ids = chapterIds.filter { it.namespace == bookId.namespace }.map { it.id }.distinct()
         if (ids.isEmpty()) return emptyList()
-        val existing = chapterDownloadDao.getByBook(sourceId, bookId).associateBy { it.chapterId }
-        val cachedIds = chapterContentDao.getIds(sourceId, bookId).toSet()
+        val existing = chapterDownloadDao.getByBook(sourceId, bookId.id).associateBy { it.chapterId }
+        val cachedIds = chapterContentDao.getIds(bookId).map { it.id }.toSet()
         val now = System.currentTimeMillis()
         val queuedChapterIds = ids.filter { chapterId ->
             val old = existing[chapterId]
@@ -70,7 +66,7 @@ class ChapterDownloadRepository @Inject constructor(
             queuedChapterIds.map { chapterId ->
                 ChapterDownloadEntity(
                     sourceId = sourceId,
-                    bookId = bookId,
+                    bookId = bookId.id,
                     chapterId = chapterId,
                     status = ChapterDownloadStatus.QUEUED.name,
                     errorMessage = null,
@@ -114,23 +110,23 @@ class ChapterDownloadRepository @Inject constructor(
         upsert(sourceId, bookId, chapterId, ChapterDownloadStatus.FAILED, message)
     }
 
-    suspend fun isOfflineReady(sourceId: Int, bookId: String, chapterId: String): Boolean {
-        val entity = chapterDownloadDao.getByBook(sourceId, bookId)
-            .firstOrNull { it.chapterId == chapterId }
+    suspend fun isOfflineReady(sourceId: Int, bookId: Identifier.Book, chapterId: Identifier.Chapter): Boolean {
+        val entity = chapterDownloadDao.getByBook(sourceId, bookId.id)
+            .firstOrNull { it.chapterId == chapterId.id }
             ?: return false
         if (entity.status != ChapterDownloadStatus.COMPLETED.name &&
             entity.status != ChapterDownloadStatus.PARTIAL.name
         ) return false
-        return chapterContentDao.getIds(sourceId, bookId).contains(chapterId)
+        return chapterContentDao.getIds(bookId).contains(chapterId)
     }
 
-    suspend fun isBookFullyDownloaded(sourceId: Int, bookId: String, chapterIds: List<String>): Boolean {
+    suspend fun isBookFullyDownloaded(sourceId: Int, bookId: Identifier.Book, chapterIds: List<Identifier.Chapter>): Boolean {
         if (chapterIds.isEmpty()) return false
-        val states = chapterDownloadDao.getByBook(sourceId, bookId).associateBy { it.chapterId }
-        val cachedIds = chapterContentDao.getIds(sourceId, bookId).toSet()
+        val states = chapterDownloadDao.getByBook(sourceId, bookId.id).associateBy { it.chapterId }
+        val cachedIds = chapterContentDao.getIds(bookId).map { it.id }.toSet()
         return chapterIds.distinct().all { chapterId ->
-            chapterId in cachedIds &&
-                states[chapterId]?.status == ChapterDownloadStatus.COMPLETED.name
+            chapterId.id in cachedIds &&
+                states[chapterId.id]?.status == ChapterDownloadStatus.COMPLETED.name
         }
     }
 

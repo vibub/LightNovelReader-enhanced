@@ -1,264 +1,139 @@
 package indi.dmzz_yyhyy.lightnovelreader.ui.home.explore.search
 
-import android.content.Context
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.github.michaelbull.result.Ok
 import dagger.hilt.android.lifecycle.HiltViewModel
-import dagger.hilt.android.qualifiers.ApplicationContext
-import indi.dmzz_yyhyy.lightnovelreader.R
-import indi.dmzz_yyhyy.lightnovelreader.data.book.BookRepository
 import indi.dmzz_yyhyy.lightnovelreader.data.bookshelf.BookshelfRepository
 import indi.dmzz_yyhyy.lightnovelreader.data.explore.ExploreRepository
+import indi.dmzz_yyhyy.lightnovelreader.data.text.TextProcessingRepository
 import indi.dmzz_yyhyy.lightnovelreader.data.userdata.UserDataRepository
-import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.LinovelibConstants
-import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.net.linovelibUserMessage
-import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.search.LinovelibSearchProvider
-import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.search.LinovelibWebSearchRequest
+import indi.dmzz_yyhyy.lightnovelreader.ui.home.explore.BookPager
+import io.nightfish.lightnovelreader.api.book.BookInformation
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 import io.nightfish.lightnovelreader.api.userdata.UserDataPath
-import io.nightfish.lightnovelreader.api.util.LocalString
-import io.nightfish.lightnovelreader.api.web.search.SearchResult
+import io.nightfish.lightnovelreader.api.userdata.update
+import io.nightfish.lightnovelreader.api.web.OptionValues
+import io.nightfish.lightnovelreader.api.web.explore.filter.FilterValues
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
+private const val SUBMITTED_KEYWORD = "submittedKeyword"
+
 @HiltViewModel
 class ExploreSearchViewModel @Inject constructor(
-    private val exploreRepository: ExploreRepository,
-    private val bookshelfRepository: BookshelfRepository,
-    private val bookRepository: BookRepository,
+    exploreRepository: ExploreRepository,
+    bookshelfRepository: BookshelfRepository,
+    private val textProcessingRepository: TextProcessingRepository,
     userDataRepository: UserDataRepository,
-    @param:ApplicationContext private val context: Context
+    private val savedStateHandle: SavedStateHandle
 ) : ViewModel() {
-    private val _uiState = MutableExploreSearchUiState()
-    private val searchHistoryUserData =
-        userDataRepository.stringListUserData(UserDataPath.Search.History.path)
-    private var searchTypeTipMap = mutableMapOf<String, LocalString>()
-    private var searchJob: Job? = null
-    private var nextLinovelibRequestId = 0L
-    private var lastLinovelibSearchPage = 0
-    private var initialized = false
-    val uiState: ExploreSearchUiState = _uiState
-
-    override fun onCleared() {
-        searchJob?.cancel()
+    private val provider = exploreRepository.searchProvider
+    private val historyData = userDataRepository.userData(UserDataPath.Search.History)
+    private val pager = BookPager<Request>(viewModelScope) { request, cursor ->
+        provider.loadPage(request.keyword, request.settings, request.filters, cursor)
     }
+    private var suggestionsJob: Job? = null
+    internal val pageState = pager.state
+    internal val settingDefinitions = provider.settings
+    internal val filterDefinitions = provider.filters
+    internal var settings by mutableStateOf(OptionValues.Empty)
+        private set
+    internal var filters by mutableStateOf(FilterValues())
+        private set
+    internal var submittedKeyword by mutableStateOf(savedStateHandle.get<String>(SUBMITTED_KEYWORD))
+        private set
+    internal var searchUiState by mutableStateOf(ExploreSearchUiState())
+        private set
+    internal var bookshelfIds by mutableStateOf(emptySet<Identifier.Book>())
+        private set
 
-    fun init() {
-        searchTypeTipMap.clear()
-        _uiState.searchTypeNameMap.clear()
-        _uiState.searchTypeIdList.clear()
-        for (type in exploreRepository.searchTypes) {
-            searchTypeTipMap[type.type] = type.tip
-            _uiState.searchTypeNameMap[type.type] = type.name
-            _uiState.searchTypeIdList.add(type.type)
-        }
-        if (_uiState.searchType !in _uiState.searchTypeIdList) {
-            _uiState.searchType = _uiState.searchTypeIdList.firstOrNull().orEmpty()
-        }
-        _uiState.searchTip = searchTypeTipMap.getOrDefault(_uiState.searchType, LocalString(""))
-        if (initialized) return
-        initialized = true
+    init {
+        pager.setLocalFilters(filterDefinitions.map { it.predicate(filters.local) })
+        reload()
         viewModelScope.launch {
-            searchHistoryUserData.getFlow().collect {
-                it?.let {
-                    _uiState.historyList = it.reversed()
-                }
+            historyData.getFlow().collect { values ->
+                searchUiState = searchUiState.copy(history = values.orEmpty().asReversed().distinct())
             }
         }
         viewModelScope.launch {
-            bookshelfRepository.getAllBookshelfBookIdsFlow().collect {
-                _uiState.allBookshelfBookIds = it.toMutableList()
-            }
+            bookshelfRepository.getAllBookshelfBookIdsFlow().collect { bookshelfIds = it.toSet() }
         }
     }
 
-    fun changeSearchType(searchTypeId: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            _uiState.searchType = searchTypeId
-            _uiState.searchTip = searchTypeTipMap.getOrDefault(_uiState.searchType, LocalString(""))
+    @Composable
+    internal fun getSearchTip(): String = provider.getSearchTip(settings)
+
+    internal fun updateSuggestions(value: String) {
+        suggestionsJob?.cancel()
+        searchUiState = searchUiState.copy(suggestions = emptyList())
+        if (value.isBlank()) return
+        val recent = searchUiState.history
+        suggestionsJob = viewModelScope.launch {
+            val values = withContext(Dispatchers.IO) {
+                provider.getSearchSuggestions(recent, value)
+            }.distinct()
+            searchUiState = searchUiState.copy(suggestions = values)
         }
     }
 
-    fun deleteHistory(history: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            searchHistoryUserData.update {
-                val newList = it.toMutableList()
-                newList.remove(history)
-                return@update newList
-            }
+    internal fun search(input: String) {
+        val query = input.trim()
+        if (query.isEmpty()) return
+        submittedKeyword = query
+        savedStateHandle[SUBMITTED_KEYWORD] = query
+        reload()
+        viewModelScope.launch {
+            historyData.update { it.filterNot { entry -> entry == query } + query }
         }
     }
 
-    fun clearAllHistory() {
-        viewModelScope.launch(Dispatchers.IO) {
-            searchHistoryUserData.update { emptyList() }
-        }
+    internal fun returnToSearch() {
+        submittedKeyword = null
+        savedStateHandle.remove<String>(SUBMITTED_KEYWORD)
+        pager.clear()
     }
 
-    fun search(
-        keyword: String,
-        navigateToSingleBook: (bookId: String) -> Unit,
-        openLinovelibWebSearch: (keyword: String) -> Unit
-    ) {
-        val trimmedKeyword = keyword.trim()
-        searchJob?.cancel()
-        _uiState.linovelibSearchRequest = null
-        _uiState.linovelibSearchKeyword = null
-        _uiState.linovelibSearchTotalCount = null
-        _uiState.linovelibSearchHasNextPage = false
-        _uiState.linovelibSearchLoadMoreError = ""
-        lastLinovelibSearchPage = 0
-        _uiState.isLoading = true
-        _uiState.isLoadingComplete = false
-        _uiState.errorMessage = ""
-        _uiState.searchResult.clear()
-        if (trimmedKeyword.isBlank()) {
-            _uiState.isLoading = false
-            _uiState.isLoadingComplete = true
-            return
-        }
-        if (exploreRepository.currentSourceId == LinovelibConstants.SOURCE_ID) {
-            _uiState.linovelibSearchKeyword = trimmedKeyword
-            _uiState.linovelibSearchRequest = LinovelibWebSearchRequest(++nextLinovelibRequestId, trimmedKeyword)
-            _uiState.isLoading = false
-            saveSearchHistory(trimmedKeyword)
-            return
-        }
-        val searchType = exploreRepository.searchTypes.firstOrNull { it.type == _uiState.searchType }
-        if (searchType == null) {
-            _uiState.isLoading = false
-            _uiState.isLoadingComplete = true
-            return
-        }
-        searchJob = viewModelScope.launch {
-            val flow = exploreRepository.search(searchType, keyword)
-            _uiState.isLoading = false
-            flow.collect {
-                when (it) {
-                    is SearchResult.SingleBook -> launch(Dispatchers.Main) {
-                        _uiState.searchBarExpanded = true
-                        navigateToSingleBook(it.bookId)
-                    }
-
-                    is SearchResult.MultipleBook -> _uiState.searchResult.add(
-                        it.bookId to bookRepository.getBookInformationFlow(
-                            it.bookId
-                        )
-                    )
-
-                    is SearchResult.Error -> {
-                        _uiState.isLoadingComplete = true
-                        _uiState.errorMessage = it.error.linovelibUserMessage(context.resources)
-                            ?: it.error.message.orEmpty()
-                        if (it.error.message == LinovelibConstants.SEARCH_BLOCKED_MESSAGE) {
-                            launch(Dispatchers.Main) {
-                                openLinovelibWebSearch(keyword)
-                            }
-                        }
-                    }
-
-                    is SearchResult.End -> _uiState.isLoadingComplete = true
-                    is SearchResult.Empty -> {
-                        _uiState.isLoadingComplete = true
-                    }
-                }
-            }
-        }
-        saveSearchHistory(keyword)
+    internal fun changeSettings(values: OptionValues) {
+        if (settings == values) return
+        settings = values
+        reload()
     }
 
-    fun loadMoreLinovelibSearchResults() {
-        val keyword = _uiState.linovelibSearchKeyword ?: return
-        if (exploreRepository.currentSourceId != LinovelibConstants.SOURCE_ID) return
-        val pending = _uiState.linovelibSearchRequest
-        if (pending != null && (pending.page == 1 || _uiState.linovelibSearchLoadMoreError.isEmpty())) return
-        if (!_uiState.linovelibSearchHasNextPage) return
-        val page = pending?.page ?: (lastLinovelibSearchPage + 1)
-        _uiState.linovelibSearchLoadMoreError = ""
-        _uiState.isLoadingComplete = false
-        _uiState.linovelibSearchRequest = LinovelibWebSearchRequest(++nextLinovelibRequestId, keyword, page)
+    internal fun updateFilters(values: FilterValues) {
+        val previous = filters
+        filters = values
+        pager.setLocalFilters(filterDefinitions.map { it.predicate(values.local) })
+        if (values.dataSource != previous.dataSource) reload()
     }
 
-    suspend fun acceptLinovelibSearchPage(requestId: Long, url: String, html: String): Boolean {
-        val request = _uiState.linovelibSearchRequest?.takeIf { it.id == requestId } ?: return false
-        if (exploreRepository.currentSourceId != LinovelibConstants.SOURCE_ID) return false
-        val provider = exploreRepository.searchProvider as? LinovelibSearchProvider ?: return false
-        val result = withContext(Dispatchers.Default) {
-            provider.parseWebSearchPage(request, url, html)
-        } ?: return false
-        if (_uiState.linovelibSearchRequest != request ||
-            exploreRepository.currentSourceId != LinovelibConstants.SOURCE_ID
-        ) return false
-        // 翻页只追加结果页摘要，不请求详情；重复末页不能继续触发下一页。
-        val knownIds = _uiState.searchResult.mapTo(mutableSetOf()) { it.first }
-        val books = if (result.page == request.page) result.books.filter { knownIds.add(it.id) } else emptyList()
-        books.forEach { book -> _uiState.searchResult.add(book.id to flowOf(Ok(book))) }
-        lastLinovelibSearchPage = request.page
-        _uiState.linovelibSearchTotalCount = result.totalCount ?: _uiState.linovelibSearchTotalCount
-        _uiState.linovelibSearchHasNextPage = result.hasNextPage && books.isNotEmpty()
-        _uiState.linovelibSearchLoadMoreError = ""
-        _uiState.searchBarExpanded = false
-        _uiState.isLoading = false
-        _uiState.isLoadingComplete = true
-        _uiState.linovelibSearchRequest = null
-        return true
+    internal fun append() = pager.append()
+    internal fun retry() = pager.retry()
+    internal fun processBook(book: BookInformation) = textProcessingRepository.processBookInformation { book }
+
+    internal fun deleteHistory(entry: String) {
+        viewModelScope.launch { historyData.update { it - entry } }
     }
 
-    fun updateLinovelibSearchState(requestId: Long, errorMessage: String?) {
-        if (_uiState.linovelibSearchRequest?.id != requestId ||
-            exploreRepository.currentSourceId != LinovelibConstants.SOURCE_ID
-        ) return
-        if (_uiState.linovelibSearchRequest?.page == 1) {
-            _uiState.errorMessage = errorMessage.orEmpty()
-        } else {
-            _uiState.linovelibSearchLoadMoreError = errorMessage.orEmpty()
-        }
-        _uiState.isLoadingComplete = errorMessage != null
-        if (errorMessage != null) _uiState.searchBarExpanded = false
+    internal fun clearHistory() {
+        viewModelScope.launch { historyData.update { emptyList() } }
     }
 
-    fun cancelLinovelibSearch(requestId: Long) {
-        val request = _uiState.linovelibSearchRequest?.takeIf { it.id == requestId } ?: return
-        _uiState.linovelibSearchRequest = null
-        _uiState.isLoading = false
-        _uiState.isLoadingComplete = true
-        if (request.page == 1) {
-            _uiState.errorMessage = context.getString(R.string.search_cancelled)
-        } else {
-            _uiState.linovelibSearchLoadMoreError = context.getString(R.string.load_cancelled)
-        }
+    private fun reload() {
+        val query = submittedKeyword ?: return
+        pager.start(Request(query, settings, filters.dataSource))
     }
 
-    fun acceptLinovelibSearchBook(requestId: Long, bookId: String): Boolean {
-        if (_uiState.linovelibSearchRequest?.id != requestId ||
-            exploreRepository.currentSourceId != LinovelibConstants.SOURCE_ID
-        ) return false
-        _uiState.linovelibSearchRequest = null
-        _uiState.searchResult.add(bookId to bookRepository.getBookInformationFlow(bookId))
-        _uiState.isLoading = false
-        _uiState.isLoadingComplete = true
-        return true
-    }
-
-    private fun saveSearchHistory(keyword: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            searchHistoryUserData.update {
-                val newList = it.toMutableList()
-                if (it.contains(keyword))
-                    newList.remove(keyword)
-                newList.add(keyword)
-                return@update newList
-            }
-        }
-    }
-
-    fun updateSuggestions(keyword: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            _uiState.suggestions = exploreRepository.getSuggestions(_uiState.historyList, keyword)
-        }
-    }
+    private data class Request(
+        val keyword: String,
+        val settings: OptionValues,
+        val filters: OptionValues
+    )
 }

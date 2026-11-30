@@ -26,8 +26,9 @@ class ProxyCachedWebBookDataSourceTest {
         val source = FakeCachingSource()
         val proxy = ProxyCachedWebBookDataSource(DirectProxy(source))
 
-        val first = proxy.getBookVolumes("2890").get()!!
-        val second = proxy.getBookVolumes("2890").get()!!
+        val bookId = source.bookId("2890")
+        val first = proxy.getBookVolumes(bookId).get()!!
+        val second = proxy.getBookVolumes(bookId).get()!!
 
         assertEquals(1, source.volumeRequestCount)
         assertEquals(first, second)
@@ -38,12 +39,14 @@ class ProxyCachedWebBookDataSourceTest {
         val source = FakeCachingSource()
         val proxy = ProxyCachedWebBookDataSource(DirectProxy(source))
 
-        val first = proxy.getBookVolumes("2890").get()!!
-        val second = proxy.getBookVolumes("4800").get()!!
+        val firstBookId = source.bookId("2890")
+        val secondBookId = source.bookId("4800")
+        val first = proxy.getBookVolumes(firstBookId).get()!!
+        val second = proxy.getBookVolumes(secondBookId).get()!!
 
         assertEquals(2, source.volumeRequestCount)
-        assertEquals("2890", first.bookId)
-        assertEquals("4800", second.bookId)
+        assertEquals(firstBookId, first.bookId)
+        assertEquals(secondBookId, second.bookId)
     }
 
     @Test
@@ -51,30 +54,39 @@ class ProxyCachedWebBookDataSourceTest {
         val source = FakeCachingSource()
         val proxy = ProxyCachedWebBookDataSource(DirectProxy(source))
 
-        val first = proxy.getChapterContent("ab", "c").get()!!
-        val second = proxy.getChapterContent("a", "bc").get()!!
+        val firstChapterId = source.chapterId("ab")
+        val secondChapterId = source.chapterId("a")
+        val firstBookId = source.bookId("c")
+        val secondBookId = source.bookId("bc")
+        val first = proxy.getChapterContent(firstChapterId, firstBookId).get()!!
+        val second = proxy.getChapterContent(secondChapterId, secondBookId).get()!!
 
-        assertEquals("ab", first.id)
-        assertEquals("a", second.id)
+        assertEquals(firstChapterId, first.id)
+        assertEquals(secondChapterId, second.id)
         assertEquals(2, source.chapterRequestCount)
     }
 
     private class FakeCachingSource : WebBookDataSource by EmptyWebDataSource {
-        override val id = Identifier("test", "cached-source")
+        override val id = Identifier.DataSource("test", "cached-source")
         override val cache = Cache(timeout = 60_000)
         var volumeRequestCount = 0
         var chapterRequestCount = 0
 
-        override suspend fun getBookVolumes(id: String): Result<BookVolumes, WebRequestError> {
+        fun bookId(id: String) = this.id.child(Identifier::Book, id)
+        fun chapterId(id: String) = this.id.child(Identifier::Chapter, id)
+
+        override suspend fun getBookVolumes(id: Identifier.Book): Result<BookVolumes, WebRequestError> {
             volumeRequestCount++
             return Ok(
                 BookVolumes(
                     bookId = id,
                     volumes = listOf(
                         Volume(
-                            volumeId = "${id}_0",
+                            volumeId = this.id.child(Identifier::Volume, "${id.id}_0"),
                             volumeTitle = "正文",
-                            chapters = listOf(ChapterInformation("${id}_chapter", "章节"))
+                            chapters = listOf(
+                                ChapterInformation(this.id.child(Identifier::Chapter, "${id.id}_chapter"), "章节")
+                            )
                         )
                     )
                 )
@@ -82,14 +94,14 @@ class ProxyCachedWebBookDataSourceTest {
         }
 
         override suspend fun getChapterContent(
-            chapterId: String,
-            bookId: String
+            chapterId: Identifier.Chapter,
+            bookId: Identifier.Book
         ): Result<ChapterContent, WebRequestError> {
             chapterRequestCount++
             return Ok(
                 ChapterContent(
                     id = chapterId,
-                    title = bookId,
+                    title = bookId.id,
                     content = kotlinx.serialization.json.JsonObject(emptyMap())
                 )
             )
@@ -103,18 +115,18 @@ class ProxyCachedWebBookDataSourceTest {
             get() = this
 
         override suspend fun getBookInformation(
-            id: String,
+            id: Identifier.Book,
             priority: WebDataSourcePriority
         ): Result<BookInformation, WebRequestError> = origin.getBookInformation(id)
 
         override suspend fun getBookVolumes(
-            id: String,
+            id: Identifier.Book,
             priority: WebDataSourcePriority
         ): Result<BookVolumes, WebRequestError> = origin.getBookVolumes(id)
 
         override suspend fun getChapterContent(
-            chapterId: String,
-            bookId: String,
+            chapterId: Identifier.Chapter,
+            bookId: Identifier.Book,
             priority: WebDataSourcePriority
         ): Result<ChapterContent, WebRequestError> = origin.getChapterContent(chapterId, bookId)
     }

@@ -3,8 +3,10 @@ package indi.dmzz_yyhyy.lightnovelreader.ui.book.reader.content.flip
 import androidx.compose.runtime.snapshots.Snapshot
 import com.github.michaelbull.result.Ok
 import com.github.michaelbull.result.get
+import indi.dmzz_yyhyy.lightnovelreader.ui.book.reader.MutableReaderScreenUiState
 import indi.dmzz_yyhyy.lightnovelreader.ui.book.reader.content.ChapterContentUiState
-import io.nightfish.lightnovelreader.api.content.component.AbstractContentComponent
+import io.nightfish.lightnovelreader.api.content.component.data.AbstractContentComponentData
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 import kotlinx.serialization.json.buildJsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -14,15 +16,10 @@ import org.junit.Test
 class FlipPageContentStateTest {
     @Test
     fun chapterContentIsPublishedWithItsComponents() {
-        val uiState = MutableFlipPageContentUiState(
-            loadNextChapter = {},
-            loadPrevChapter = {},
-            changeChapter = {},
-            updatePageState = { _, _, _ -> }
-        )
-        val components = emptyList<AbstractContentComponent<*>>()
+        val uiState = MutableReaderScreenUiState()
+        val components = emptyList<AbstractContentComponentData>()
         val content = ChapterContentUiState(
-            id = "chapter-b",
+            id = Identifier.Chapter("test", "chapter-b"),
             title = "Chapter B",
             content = components,
             sourceContent = buildJsonObject {},
@@ -32,7 +29,7 @@ class FlipPageContentStateTest {
         var observedPublication = false
         var observedIncompleteState = false
         val observer = Snapshot.registerApplyObserver { _, _ ->
-            val published = uiState.readingChapterContent?.get()
+            val published = uiState.currentChapterContent?.get()
             if (published?.id == content.id) {
                 observedPublication = true
                 if (published.content !== components) {
@@ -42,7 +39,7 @@ class FlipPageContentStateTest {
         }
 
         try {
-            uiState.readingChapterContent = Ok(content)
+            uiState.currentChapterContent = Ok(content)
             Snapshot.sendApplyNotifications()
         } finally {
             observer.dispose()
@@ -50,6 +47,6 @@ class FlipPageContentStateTest {
 
         assertTrue(observedPublication)
         assertFalse(observedIncompleteState)
-        assertEquals(content, uiState.readingChapterContent?.get())
+        assertEquals(content, uiState.currentChapterContent?.get())
     }
 }

@@ -24,6 +24,7 @@ import indi.dmzz_yyhyy.lightnovelreader.ui.home.bookshelf.lastChapterTitleOrNull
 import indi.dmzz_yyhyy.lightnovelreader.ui.home.bookshelf.toBookshelfUiState
 import io.nightfish.lightnovelreader.api.bookshelf.BookshelfBookMetadata
 import io.nightfish.lightnovelreader.api.bookshelf.BookshelfSortType
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 import io.nightfish.lightnovelreader.api.userdata.UserDataPath
 import io.nightfish.lightnovelreader.api.web.WebDataSourcePriority
 import kotlinx.coroutines.CancellationException
@@ -76,19 +77,19 @@ class BookshelfHomeViewModel @Inject constructor(
         clearToast = ::clearToast,
     )
     val uiState: BookshelfHomeUiState = _uiState
-    private val bookshelfOrderUserData = userDataRepository.intListUserData(UserDataPath.BookshelfOrder.path)
-    private val bookMetadataFlows = mutableMapOf<String, Flow<BookshelfBookMetadata?>>()
-    private val cardSnapshots = mutableMapOf<String, MutableStateFlow<BookshelfCardSnapshot>>()
-    private val detailRefreshJobs = mutableMapOf<String, Job>()
-    private val volumeRefreshJobs = mutableMapOf<String, Job>()
-    private val locallyLoadedBookIds = mutableSetOf<String>()
-    private val refreshedBookIds = Collections.synchronizedSet(mutableSetOf<String>())
-    private val loadedVolumeIds = Collections.synchronizedSet(mutableSetOf<String>())
+    private val bookshelfOrderUserData = userDataRepository.userData(UserDataPath.BookshelfOrder)
+    private val bookMetadataFlows = mutableMapOf<Identifier.Book, Flow<BookshelfBookMetadata?>>()
+    private val cardSnapshots = mutableMapOf<Identifier.Book, MutableStateFlow<BookshelfCardSnapshot>>()
+    private val detailRefreshJobs = mutableMapOf<Identifier.Book, Job>()
+    private val volumeRefreshJobs = mutableMapOf<Identifier.Book, Job>()
+    private val locallyLoadedBookIds = mutableSetOf<Identifier.Book>()
+    private val refreshedBookIds = Collections.synchronizedSet(mutableSetOf<Identifier.Book>())
+    private val loadedVolumeIds = Collections.synchronizedSet(mutableSetOf<Identifier.Book>())
     private val prefetchSemaphore = Semaphore(2)
     @Volatile
-    private var knownBookshelfBookIds = emptySet<String>()
+    private var knownBookshelfBookIds = emptySet<Identifier.Book>()
     private var visibleWindow = BookshelfVisibleWindow()
-    private var sortRequestedBookIds = emptySet<String>()
+    private var sortRequestedBookIds = emptySet<Identifier.Book>()
     private var loadJob: Job? = null
 
     internal val dataSources = BookshelfHomeDataSources(
@@ -98,17 +99,17 @@ class BookshelfHomeViewModel @Inject constructor(
         requestBookInformation = ::requestBookInformation,
     )
 
-    private fun getCardSnapshot(id: String): StateFlow<BookshelfCardSnapshot> =
+    private fun getCardSnapshot(id: Identifier.Book): StateFlow<BookshelfCardSnapshot> =
         synchronized(cardSnapshots) {
             cardSnapshots.getOrPut(id) { MutableStateFlow(BookshelfCardSnapshot()) }
         }
 
-    private fun getMutableCardSnapshot(id: String): MutableStateFlow<BookshelfCardSnapshot> =
+    private fun getMutableCardSnapshot(id: Identifier.Book): MutableStateFlow<BookshelfCardSnapshot> =
         synchronized(cardSnapshots) {
             cardSnapshots.getOrPut(id) { MutableStateFlow(BookshelfCardSnapshot()) }
         }
 
-    private fun getBookMetadataFlow(id: String): Flow<BookshelfBookMetadata?> =
+    private fun getBookMetadataFlow(id: Identifier.Book): Flow<BookshelfBookMetadata?> =
         bookMetadataFlows.getOrPut(id) {
             bookshelfRepository.getBookshelfBookMetadataFlow(id)
                 .shareIn(
@@ -118,7 +119,7 @@ class BookshelfHomeViewModel @Inject constructor(
                 )
         }
 
-    private fun updateBookshelfBookIds(bookIds: Set<String>) {
+    private fun updateBookshelfBookIds(bookIds: Set<Identifier.Book>) {
         val removedIds = knownBookshelfBookIds - bookIds
         knownBookshelfBookIds = bookIds
         removedIds.forEach(::clearBookSnapshot)
@@ -144,7 +145,7 @@ class BookshelfHomeViewModel @Inject constructor(
         }
     }
 
-    private fun clearBookSnapshot(id: String) {
+    private fun clearBookSnapshot(id: Identifier.Book) {
         synchronized(detailRefreshJobs) { detailRefreshJobs.remove(id) }?.cancel()
         synchronized(volumeRefreshJobs) { volumeRefreshJobs.remove(id) }?.cancel()
         synchronized(cardSnapshots) { cardSnapshots.remove(id) }
@@ -160,7 +161,7 @@ class BookshelfHomeViewModel @Inject constructor(
         updateVolumeRequests()
     }
 
-    private fun requestBookInformation(bookIds: List<String>) {
+    private fun requestBookInformation(bookIds: List<Identifier.Book>) {
         sortRequestedBookIds = bookIds.toSet()
         updateDetailRequests()
     }
@@ -177,7 +178,7 @@ class BookshelfHomeViewModel @Inject constructor(
         targetIds.forEach(::startDetailRefresh)
     }
 
-    private fun startDetailRefresh(id: String) {
+    private fun startDetailRefresh(id: Identifier.Book) {
         if (id in refreshedBookIds) return
         synchronized(detailRefreshJobs) {
             if (detailRefreshJobs[id]?.isActive == true) return
@@ -232,7 +233,7 @@ class BookshelfHomeViewModel @Inject constructor(
         targetIds.forEach(::startVolumeRefresh)
     }
 
-    private fun startVolumeRefresh(id: String) {
+    private fun startVolumeRefresh(id: Identifier.Book) {
         if (id in loadedVolumeIds) return
         synchronized(volumeRefreshJobs) {
             if (volumeRefreshJobs[id]?.isActive == true) return
@@ -298,11 +299,11 @@ class BookshelfHomeViewModel @Inject constructor(
             }.map { bookshelves ->
                 bookshelves.map { it.toBookshelfUiState() }
             }.collect { bookshelfUiStates ->
-                if (_uiState.selectedBookshelf == null)
-                    bookshelfUiStates.getOrNull(0)?.let {
-                        changePage(it.id)
-                    }
                 _uiState.bookshelfList = bookshelfUiStates
+                if (_uiState.selectedBookshelf == null) {
+                    _uiState.selectedBookshelfId = null
+                    bookshelfUiStates.firstOrNull()?.let { changePage(it.id) }
+                }
                 updateBookshelfBookIds(
                     bookshelfUiStates.flatMapTo(linkedSetOf()) { it.allBookIds }
                 )
@@ -310,7 +311,7 @@ class BookshelfHomeViewModel @Inject constructor(
         }
     }
 
-    fun changePage(bookshelfId: Int) {
+    fun changePage(bookshelfId: Identifier.Bookshelf) {
         _uiState.selectedBookshelfId = bookshelfId
         visibleWindow = BookshelfVisibleWindow()
         sortRequestedBookIds = emptySet()
@@ -320,7 +321,7 @@ class BookshelfHomeViewModel @Inject constructor(
 
     fun changeSortType(sortType: BookshelfSortType) {
         viewModelScope.launch {
-            bookshelfRepository.updateBookshelf(_uiState.selectedBookshelfId) {
+            bookshelfRepository.updateBookshelf(_uiState.selectedBookshelfId ?: return@launch) {
                 it.copy(
                     sortType = sortType
                 )
@@ -335,7 +336,7 @@ class BookshelfHomeViewModel @Inject constructor(
 
     fun changeSortReversed(sortReversed: Boolean) {
         viewModelScope.launch {
-            bookshelfRepository.updateBookshelf(_uiState.selectedBookshelfId) {
+            bookshelfRepository.updateBookshelf(_uiState.selectedBookshelfId ?: return@launch) {
                 it.copy(
                     sortReversed = sortReversed
                 )
@@ -348,7 +349,7 @@ class BookshelfHomeViewModel @Inject constructor(
         }
     }
 
-    fun enableReorderMode(bookshelfId: Int = _uiState.selectedBookshelfId) {
+    fun enableReorderMode(bookshelfId: Identifier.Bookshelf? = _uiState.selectedBookshelfId) {
         val bookshelf = _uiState.bookshelfList.firstOrNull { it.id == bookshelfId } ?: return
         _uiState.selectedBookshelfId = bookshelfId
         if (bookshelf.sortType != BookshelfSortType.Default) return
@@ -361,7 +362,9 @@ class BookshelfHomeViewModel @Inject constructor(
         if (_uiState.reorderMode) {
             val reorderedIds = _uiState.reorderBookIds.toList()
             viewModelScope.launch(Dispatchers.IO) {
-                bookshelfRepository.updateBookshelf(_uiState.selectedBookshelfId) { oldBookshelf ->
+                bookshelfRepository.updateBookshelf(
+                    _uiState.selectedBookshelfId ?: return@launch
+                ) { oldBookshelf ->
                     oldBookshelf.copy(
                         allBookIds = reorderedIds
                     )
@@ -389,7 +392,7 @@ class BookshelfHomeViewModel @Inject constructor(
         disableBookshelfReorderMode(_uiState.reorderBookshelfIds.toList())
     }
 
-    fun disableBookshelfReorderMode(reorderedIds: List<Int>) {
+    fun disableBookshelfReorderMode(reorderedIds: List<Identifier.Bookshelf>) {
         viewModelScope.launch(Dispatchers.IO) {
             if (_uiState.reorderBookshelfMode) {
                 _uiState.reorderBookshelfIds.clear()
@@ -418,7 +421,7 @@ class BookshelfHomeViewModel @Inject constructor(
         _uiState.selectedBookIds.clear()
     }
 
-    fun changeBookSelectState(bookId: String) {
+    fun changeBookSelectState(bookId: Identifier.Book) {
         if (_uiState.selectedBookIds.contains(bookId))
             _uiState.selectedBookIds.remove(bookId)
         else _uiState.selectedBookIds.add(bookId)
@@ -437,7 +440,7 @@ class BookshelfHomeViewModel @Inject constructor(
 
     fun pinSelectedBooks() {
         val selectedBookIds = _uiState.selectedBookIds.toList()
-        val selectedBookshelfId = _uiState.selectedBookshelfId
+        val selectedBookshelfId = _uiState.selectedBookshelfId ?: return
         val pinnedBookIds = _uiState.selectedBookshelf?.pinnedBookIds?.toList() ?: return
         if (selectedBookIds.isEmpty()) return
 
@@ -469,7 +472,7 @@ class BookshelfHomeViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             _uiState.selectedBookIds.forEach {
                 bookshelfRepository.deleteBookFromBookshelf(
-                    _uiState.selectedBookshelfId,
+                    _uiState.selectedBookshelfId ?: return@launch,
                     it
                 )
             }
@@ -478,7 +481,7 @@ class BookshelfHomeViewModel @Inject constructor(
     }
 
     @Suppress("UNUSED")
-    fun markSelectedBooks(bookshelfIds: List<Int>) {
+    fun markSelectedBooks(bookshelfIds: List<Identifier.Bookshelf>) {
         viewModelScope.launch(Dispatchers.IO) {
             _uiState.selectedBookIds.forEach { bookId ->
                 bookshelfIds.forEach { bookshelfId ->
@@ -500,8 +503,7 @@ class BookshelfHomeViewModel @Inject constructor(
             val workRequest = OneTimeWorkRequestBuilder<SaveBookshelfWork>()
                 .setInputData(
                     workDataOf(
-                        "uri" to uri.toString(),
-                        "bookshelfId" to -1
+                        "uri" to uri.toString()
                     )
                 )
                 .build()
@@ -534,12 +536,13 @@ class BookshelfHomeViewModel @Inject constructor(
     }
 
     fun saveThisBookshelf(uri: Uri) {
+        val selectedId = uiState.selectedBookshelfId ?: return
         viewModelScope.launch(Dispatchers.IO) {
             val workRequest = OneTimeWorkRequestBuilder<SaveBookshelfWork>()
                 .setInputData(
                     workDataOf(
                         "uri" to uri.toString(),
-                        "bookshelfId" to uiState.selectedBookshelfId
+                        "bookshelfId" to selectedId.toString()
                     )
                 )
                 .build()

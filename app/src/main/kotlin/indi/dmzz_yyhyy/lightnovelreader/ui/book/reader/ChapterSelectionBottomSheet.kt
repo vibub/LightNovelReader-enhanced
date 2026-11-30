@@ -43,23 +43,24 @@ import indi.dmzz_yyhyy.lightnovelreader.ui.components.ErrorPage
 import indi.dmzz_yyhyy.lightnovelreader.ui.components.Loading
 import io.nightfish.lightnovelreader.api.book.BookVolumes
 import io.nightfish.lightnovelreader.api.error.WebRequestError
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChapterSelectionBottomSheet(
     sheetState: SheetState,
-    selectedVolumeId: String,
+    selectedVolumeId: Identifier.Volume?,
     bookVolumes: BookVolumes?,
     error: WebRequestError?,
-    readingChapterId: String,
+    readingChapterId: Identifier.Chapter,
     onDismissRequest: () -> Unit,
-    onClickChapter: (chapterId: String) -> Unit,
-    onChangeSelectedVolumeId: (volumeId: String) -> Unit
+    onClickChapter: (chapterId: Identifier.Chapter) -> Unit,
+    onChangeSelectedVolumeId: (volumeId: Identifier.Volume?) -> Unit
 ) {
     val lazyColumnState = rememberLazyListState()
     var autoScrolled by remember(readingChapterId, bookVolumes) { mutableStateOf(false) }
     LaunchedEffect(sheetState.currentValue, autoScrolled, readingChapterId, bookVolumes) {
-        if (autoScrolled || sheetState.currentValue != SheetValue.Expanded || readingChapterId.isBlank()) {
+        if (autoScrolled || sheetState.currentValue != SheetValue.Expanded) {
             return@LaunchedEffect
         }
         val volumes = bookVolumes?.volumes ?: return@LaunchedEffect
@@ -106,7 +107,7 @@ fun ChapterSelectionBottomSheet(
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 state = lazyColumnState
             ) {
-                items(items = bookVolumes.volumes, key = { it.volumeId }) { volume ->
+                items(items = bookVolumes.volumes, key = { it.volumeId.toString() }) { volume ->
                     val expanded = selectedVolumeId == volume.volumeId
                     Column(
                         modifier = Modifier.fillMaxWidth()
@@ -114,7 +115,7 @@ fun ChapterSelectionBottomSheet(
                     ) {
                         Box(
                             modifier = Modifier.clickable {
-                                onChangeSelectedVolumeId(if (expanded) "" else volume.volumeId)
+                                onChangeSelectedVolumeId(if (expanded) null else volume.volumeId)
                             }.padding(horizontal = 16.dp, vertical = 8.dp)
                         ) {
                             Row(

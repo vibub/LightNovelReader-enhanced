@@ -1,4 +1,5 @@
 import org.jetbrains.dokka.gradle.engine.parameters.VisibilityModifier
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.net.URI
 import java.util.Properties
 
@@ -21,7 +22,7 @@ java {
 }
 kotlin {
     compilerOptions {
-        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+        jvmTarget = JvmTarget.JVM_17
     }
 }
 
@@ -92,6 +93,7 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.foundation)
     implementation(libs.compose.ui.graphics)
+    implementation(libs.androidx.text.vertical)
     implementation(libs.androidx.runtime)
     implementation(libs.kotlinx.coroutines.core)
     implementation(platform(libs.compose.bom))
@@ -116,15 +118,5 @@ dokka {
             setOf(VisibilityModifier.Public)
         )
 
-        perPackageOption {
-            matchingRegex.set("io\\.nightfish\\.lightnovelreader\\..*")
-            suppress.set(true)
-        }
-    }
-    dokkaSourceSets.create("main") {
-        perPackageOption {
-            matchingRegex.set(android.namespace)
-            suppress.set(false)
-        }
     }
 }

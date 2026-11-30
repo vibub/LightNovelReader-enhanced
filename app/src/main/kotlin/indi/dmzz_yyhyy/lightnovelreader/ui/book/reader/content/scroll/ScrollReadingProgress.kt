@@ -17,7 +17,9 @@ data class ScrollReadingAnchor(
     val itemSize: Int,
     val viewportHeight: Int,
     val componentHeights: Map<Int, Int> = emptyMap(),
-    val componentCount: Int = -1
+    val componentCount: Int = -1,
+    val fromViewportStart: Boolean = false,
+    val vertical: Boolean = false,
 ) {
     internal val parsedItemType: ScrollContentItemType?
         get() = runCatching { ScrollContentItemType.valueOf(itemType) }.getOrNull()

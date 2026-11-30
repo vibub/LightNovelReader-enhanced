@@ -17,9 +17,11 @@ import io.nightfish.lightnovelreader.api.bookshelf.Bookshelf
 import io.nightfish.lightnovelreader.api.bookshelf.BookshelfBookMetadata
 import io.nightfish.lightnovelreader.api.bookshelf.BookshelfRepositoryApi
 import io.nightfish.lightnovelreader.api.bookshelf.BookshelfSortType
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.time.LocalDateTime
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -31,10 +33,16 @@ class BookshelfRepository @Inject constructor(
     private val downloadSettingsRepository: DownloadSettingsRepository,
     private val downloadTaskRepository: DownloadTaskRepository
 ) : BookshelfRepositoryApi {
-    override suspend fun getAllBookshelfIds(): List<Int> = bookshelfDao.getAllBookshelfIds()
+    fun newBookshelf(id: String = UUID.randomUUID().toString()) = Bookshelf(
+        id = webBookDataSourceProvider.value.id.child(Identifier::Bookshelf, id)
+    )
+
+    override suspend fun getAllBookshelfIds(): List<Identifier.Bookshelf> =
+        bookshelfDao.getAllBookshelfIds(webBookDataSourceProvider.value.id.sourceNamespace)
 
     override suspend fun getAllBookshelves(): List<Bookshelf> =
-        bookshelfDao.getAllBookshelves().map { bookshelfEntity ->
+        bookshelfDao.getAllBookshelves(webBookDataSourceProvider.value.id.sourceNamespace)
+            .map { bookshelfEntity ->
             Bookshelf(
                 id = bookshelfEntity.id,
                 name = bookshelfEntity.name,
@@ -49,7 +57,8 @@ class BookshelfRepository @Inject constructor(
         }
 
     override fun getAllBookshelvesFlow(): Flow<List<Bookshelf>> =
-        bookshelfDao.getAllBookshelvesFlow().map { bookshelfEntities ->
+        bookshelfDao.getAllBookshelvesFlow(webBookDataSourceProvider.value.id.sourceNamespace)
+            .map { bookshelfEntities ->
             bookshelfEntities.map { bookshelfEntity ->
                 Bookshelf(
                     id = bookshelfEntity.id,
@@ -65,7 +74,7 @@ class BookshelfRepository @Inject constructor(
             }
         }
 
-    override suspend fun getBookshelf(id: Int): Bookshelf? {
+    override suspend fun getBookshelf(id: Identifier.Bookshelf): Bookshelf? {
         val bookshelfEntity = bookshelfDao.getBookshelf(id) ?: return null
         return Bookshelf(
             id = id,
@@ -80,7 +89,7 @@ class BookshelfRepository @Inject constructor(
         )
     }
 
-    override fun getBookshelfFlow(id: Int): Flow<Bookshelf?> =
+    override fun getBookshelfFlow(id: Identifier.Bookshelf): Flow<Bookshelf?> =
         bookshelfDao.getBookShelfFlow(id).map { bookshelfEntity ->
             bookshelfEntity ?: return@map null
             Bookshelf(
@@ -112,7 +121,7 @@ class BookshelfRepository @Inject constructor(
         )
     }
 
-    override suspend fun deleteBookshelf(bookshelfId: Int) {
+    override suspend fun deleteBookshelf(bookshelfId: Identifier.Bookshelf) {
         bookshelfDao.getBookshelf(bookshelfId)?.let { bookshelf ->
             bookshelf.allBookIds.forEach { bookId ->
                 clearBookshelfIdFromBookshelfBookMetadata(bookshelfId, bookId)
@@ -121,7 +130,10 @@ class BookshelfRepository @Inject constructor(
         bookshelfDao.deleteBookshelf(bookshelfId)
     }
 
-    override suspend fun addBookIntoBookShelf(bookshelfId: Int, bookInformation: BookInformation) {
+    override suspend fun addBookIntoBookShelf(
+        bookshelfId: Identifier.Bookshelf,
+        bookInformation: BookInformation
+    ) {
         val bookshelf = bookshelfDao.getBookshelf(bookshelfId) ?: return
         bookshelfDao.addBookshelfMetadata(
             id = bookInformation.id,
@@ -134,7 +146,7 @@ class BookshelfRepository @Inject constructor(
             val settings = downloadSettingsRepository.get()
             downloadTaskRepository.markRunning(
                 sourceId = sourceId,
-                bookId = bookInformation.id,
+                bookId = bookInformation.id.id,
                 sourceKey = source.id.toString(),
                 queueAll = true,
                 constraintsKey = settings.constraintsKey
@@ -143,7 +155,7 @@ class BookshelfRepository @Inject constructor(
                 .setConstraints(settings.constraints())
                 .setInputData(
                     workDataOf(
-                        "bookId" to bookInformation.id,
+                        "bookId" to bookInformation.id.id,
                         "sourceKey" to source.id.toString(),
                         "sourceId" to sourceId,
                         "queueAll" to true
@@ -151,7 +163,7 @@ class BookshelfRepository @Inject constructor(
                 )
                 .build()
             workManager.enqueueUniqueWork(
-                CacheBookWork.ofId(sourceId, bookInformation.id),
+                CacheBookWork.ofId(sourceId, bookInformation.id.id),
                 ExistingWorkPolicy.KEEP,
                 workRequest
             )
@@ -165,7 +177,10 @@ class BookshelfRepository @Inject constructor(
         }
     }
 
-    override suspend fun addUpdatedBooksIntoBookShelf(bookShelfId: Int, bookId: String) {
+    override suspend fun addUpdatedBooksIntoBookShelf(
+        bookShelfId: Identifier.Bookshelf,
+        bookId: Identifier.Book
+    ) {
         val bookshelf = bookshelfDao.getBookshelf(bookShelfId) ?: return
         (bookshelf.updatedBookIds + listOf(bookId)).let {
             bookshelfDao.insertBookshelf(
@@ -176,7 +191,10 @@ class BookshelfRepository @Inject constructor(
         }
     }
 
-    override suspend fun updateBookshelf(bookshelfId: Int, updater: (Bookshelf) -> Bookshelf) {
+    override suspend fun updateBookshelf(
+        bookshelfId: Identifier.Bookshelf,
+        updater: (Bookshelf) -> Bookshelf
+    ) {
         this.getBookshelf(bookshelfId)?.let { oldBookshelf ->
             updater(oldBookshelf).let { newBookshelf ->
                 bookshelfDao.insertBookshelf(
@@ -197,19 +215,19 @@ class BookshelfRepository @Inject constructor(
     }
 
     override suspend fun getAllBookshelfBooksMetadata(): List<BookshelfBookMetadata> =
-        bookshelfDao.getAllBookshelfBookEntities().map {
+        bookshelfDao.getAllBookshelfBookEntities(webBookDataSourceProvider.value.id.sourceNamespace).map {
             BookshelfBookMetadata(
                 it.id, it.lastUpdate, it.bookShelfIds
             )
         }
 
-    override fun getAllBookshelfBookIdsFlow(): Flow<List<String>> =
-        bookshelfDao.getAllBookshelfBookIdsFlow()
+    override fun getAllBookshelfBookIdsFlow(): Flow<List<Identifier.Book>> =
+        bookshelfDao.getAllBookshelfBookIdsFlow(webBookDataSourceProvider.value.id.sourceNamespace)
 
-    override suspend fun getBookshelfBookMetadata(id: String): BookshelfBookMetadata? =
+    override suspend fun getBookshelfBookMetadata(id: Identifier.Book): BookshelfBookMetadata? =
         bookshelfDao.getBookshelfBookMetadata(id)
 
-    override fun getBookshelfBookMetadataFlow(id: String): Flow<BookshelfBookMetadata?> =
+    override fun getBookshelfBookMetadataFlow(id: Identifier.Book): Flow<BookshelfBookMetadata?> =
         bookshelfDao.getBookshelfBookMetadataEntityFlow(id).map {
             it ?: return@map null
             BookshelfBookMetadata(
@@ -218,8 +236,8 @@ class BookshelfRepository @Inject constructor(
         }
 
     private suspend fun clearBookshelfIdFromBookshelfBookMetadata(
-        bookshelfId: Int,
-        bookId: String
+        bookshelfId: Identifier.Bookshelf,
+        bookId: Identifier.Book
     ) {
         bookshelfDao.getBookshelfBookMetadata(bookId)?.let { bookshelfBookMetadata ->
             bookshelfBookMetadata.bookShelfIds.toMutableList()
@@ -228,13 +246,16 @@ class BookshelfRepository @Inject constructor(
                     else bookshelfDao.insertBookshelfBookMetadata(
                         bookId,
                         bookshelfBookMetadata.lastUpdate,
-                        ListConverter.intListToString(bookshelfIds)
+                        ListConverter.bookshelfListToString(bookshelfIds)
                     )
                 }
         }
     }
 
-    override suspend fun deleteBookFromBookshelf(bookshelfId: Int, bookId: String) {
+    override suspend fun deleteBookFromBookshelf(
+        bookshelfId: Identifier.Bookshelf,
+        bookId: Identifier.Book
+    ) {
         clearBookshelfIdFromBookshelfBookMetadata(bookshelfId, bookId)
         updateBookshelf(bookshelfId) { oldBookshelf ->
             oldBookshelf.copy(
@@ -247,7 +268,10 @@ class BookshelfRepository @Inject constructor(
         }
     }
 
-    override suspend fun deleteBookFromBookshelfUpdatedBookIds(bookshelfId: Int, bookId: String) {
+    override suspend fun deleteBookFromBookshelfUpdatedBookIds(
+        bookshelfId: Identifier.Bookshelf,
+        bookId: Identifier.Book
+    ) {
         updateBookshelf(bookshelfId) { oldBookshelf ->
             oldBookshelf.copy(
                 updatedBookIds = oldBookshelf.updatedBookIds.toMutableList()
@@ -256,17 +280,17 @@ class BookshelfRepository @Inject constructor(
     }
 
     override suspend fun updateBookshelfBookMetadataLastUpdateTime(
-        bookId: String,
+        bookId: Identifier.Book,
         time: LocalDateTime
     ) {
         bookshelfDao.insertBookshelfBookMetadata(
             bookId,
             time,
-            ListConverter.intListToString(
+            ListConverter.bookshelfListToString(
                 bookshelfDao.getBookshelfBookMetadata(bookId)?.bookShelfIds ?: emptyList()
             )
         )
     }
 
-    override suspend fun clear() = bookshelfDao.clear()
+    override suspend fun clear() = bookshelfDao.clear(webBookDataSourceProvider.value.id.sourceNamespace)
 }

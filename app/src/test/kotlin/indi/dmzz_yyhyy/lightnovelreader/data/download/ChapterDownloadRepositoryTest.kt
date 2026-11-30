@@ -4,7 +4,8 @@ import indi.dmzz_yyhyy.lightnovelreader.data.local.room.dao.ChapterContentDao
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.dao.ChapterDownloadDao
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.ChapterContentEntity
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.ChapterDownloadEntity
-import io.nightfish.lightnovelreader.api.book.ChapterContent
+import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.unscopedCacheBook
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
@@ -31,8 +32,8 @@ class ChapterDownloadRepositoryTest {
 
         val queuedChapterIds = repository.queue(
             sourceId = 1,
-            bookId = "book",
-            chapterIds = listOf("cached", "queued", "queued")
+            bookId = book("book"),
+            chapterIds = chapters("cached", "queued", "queued")
         )
 
         assertEquals(listOf("queued"), queuedChapterIds)
@@ -53,7 +54,7 @@ class ChapterDownloadRepositoryTest {
         )
         val repository = ChapterDownloadRepository(statusDao, contentDao)
 
-        repository.queue(1, "book", listOf("cached"), forceRefresh = true)
+        repository.queue(1, book("book"), chapters("cached"), forceRefresh = true)
 
         assertEquals(listOf("cached"), statusDao.getQueuedChapterIds(1, "book"))
     }
@@ -63,9 +64,13 @@ class ChapterDownloadRepositoryTest {
         val statusDao = InMemoryChapterDownloadDao()
         val contentDao = FakeChapterContentDao(emptySet(), legacyIds = setOf("chapter"))
         val repository = ChapterDownloadRepository(statusDao, contentDao)
+        val book = book("book")
+        val chapter = chapters("chapter").single()
 
-        repository.migrateLegacyCachedChapters(3, "book", listOf("chapter", "chapter"))
+        repository.migrateLegacyCachedChapters(book, listOf(chapter, chapter))
 
+        assertEquals(chapter, contentDao.getId(book, chapter))
+        assertEquals(null, contentDao.getId(unscopedCacheBook(book.namespace), chapter))
         assertEquals(null, statusDao.getStatus(3, "book", "chapter"))
     }
 
@@ -74,11 +79,12 @@ class ChapterDownloadRepositoryTest {
         val statusDao = InMemoryChapterDownloadDao()
         val contentDao = FakeChapterContentDao(setOf("chapter"))
         val repository = ChapterDownloadRepository(statusDao, contentDao)
+        val book = book("book")
 
-        repository.migrateLegacyCachedChapters(3, "book", listOf("chapter"))
+        repository.migrateLegacyCachedChapters(book, chapters("chapter"))
 
         assertEquals(null, statusDao.getStatus(3, "book", "chapter"))
-        assertTrue(repository.getStates(3, "book").isEmpty())
+        assertTrue(repository.getStates(3, book).isEmpty())
     }
 
     @Test
@@ -95,14 +101,15 @@ class ChapterDownloadRepositoryTest {
         )
         val repository = ChapterDownloadRepository(statusDao, contentDao)
 
-        assertTrue(repository.isOfflineReady(1, "book", "chapter"))
-        assertFalse(repository.isBookFullyDownloaded(1, "book", listOf("chapter")))
+        val chapterIds = chapters("chapter")
+        assertTrue(repository.isOfflineReady(1, book("book"), chapterIds.single()))
+        assertFalse(repository.isBookFullyDownloaded(1, book("book"), chapterIds))
     }
 
     @Test
     fun statusesAreIsolatedBySourceAndBook() = runBlocking {
         val statusDao = InMemoryChapterDownloadDao()
-        val contentDao = FakeChapterContentDao(setOf("chapter"))
+        val contentDao = FakeChapterContentDao(setOf("chapter"), scopedBookId = "book-a")
         statusDao.upsert(
             ChapterDownloadEntity(
                 sourceId = 1,
@@ -113,10 +120,14 @@ class ChapterDownloadRepositoryTest {
         )
         val repository = ChapterDownloadRepository(statusDao, contentDao)
 
-        assertEquals(ChapterDownloadStatus.COMPLETED, repository.getStates(1, "book-a")["chapter"]!!.status)
-        assertTrue(repository.getStates(2, "book-a").isEmpty())
-        assertTrue(repository.getStates(1, "book-b").isEmpty())
+        assertEquals(ChapterDownloadStatus.COMPLETED, repository.getStates(1, book("book-a"))["chapter"]!!.status)
+        assertTrue(repository.getStates(2, Identifier.Book("other", "book-a")).isEmpty())
+        assertTrue(repository.getStates(1, book("book-b")).isEmpty())
     }
+
+    private fun book(id: String) = Identifier.Book("test", id)
+
+    private fun chapters(vararg ids: String) = ids.map { Identifier.Chapter("test", it) }
 
     private class InMemoryChapterDownloadDao : ChapterDownloadDao {
         private val entities = mutableMapOf<Triple<Int, String, String>, ChapterDownloadEntity>()
@@ -179,55 +190,46 @@ class ChapterDownloadRepositoryTest {
     }
 
     private class FakeChapterContentDao(
-        private val scopedIds: Set<String>,
-        private val legacyIds: Set<String> = emptySet()
+        scopedIds: Set<String>,
+        legacyIds: Set<String> = emptySet(),
+        scopedBookId: String = "book"
     ) : ChapterContentDao {
-        private fun entity(id: String, sourceId: Int, bookId: String) = ChapterContentEntity(
-            sourceId = sourceId,
-            bookId = bookId,
-            id = id,
-            title = id,
-            content = JsonObject(emptyMap()),
-            prevChapter = "",
-            nextChapter = ""
-        )
+        private val rows = mutableMapOf<Pair<Identifier.Book, Identifier.Chapter>, ChapterContentEntity>()
 
-        override suspend fun update(
-            sourceId: Int,
-            bookId: String,
-            id: String,
-            title: String,
-            content: JsonObject,
-            prevChapter: String,
-            nextChapter: String
-        ) = Unit
+        init {
+            fun seed(bookId: Identifier.Book, ids: Set<String>) {
+                ids.forEach { raw ->
+                    val id = Identifier.Chapter(bookId.namespace, raw)
+                    rows[bookId to id] = ChapterContentEntity(
+                        id, raw, JsonObject(emptyMap()), null, null, bookId
+                    )
+                }
+            }
+            seed(Identifier.Book("test", scopedBookId), scopedIds)
+            seed(unscopedCacheBook("test"), legacyIds)
+        }
 
-        override suspend fun update(sourceId: Int, bookId: String, chapterContent: ChapterContent) = Unit
-        override suspend fun update(chapterContent: ChapterContent) = Unit
-        override suspend fun update(chapterContent: ChapterContentEntity) = Unit
-        override suspend fun get(sourceId: Int, bookId: String, id: String): ChapterContentEntity? =
-            id.takeIf { it in scopedIds }?.let { entity(it, sourceId, bookId) }
-        override suspend fun getLegacy(id: String): ChapterContentEntity? =
-            id.takeIf(legacyIds::contains)?.let { entity(it, -1, "") }
-        override suspend fun getScoped(sourceId: Int, bookId: String, id: String): ChapterContentEntity? =
-            get(sourceId, bookId, id) ?: getLegacy(id)
-        override suspend fun get(id: String): ChapterContentEntity? =
-            getLegacy(id)
-        override suspend fun getId(sourceId: Int, bookId: String, id: String): String? =
-            id.takeIf { it in scopedIds }
-        override suspend fun getId(id: String): String? =
-            id.takeIf { it in scopedIds || it in legacyIds }
-        override suspend fun getIds(sourceId: Int, bookId: String): List<String> = scopedIds.toList()
-        override fun getIdsFlow(sourceId: Int, bookId: String): Flow<List<String>> = flowOf(scopedIds.toList())
-        override suspend fun getLegacyId(id: String): String? = id.takeIf(legacyIds::contains)
-        override suspend fun clear() = Unit
-        override suspend fun delete(sourceId: Int, bookId: String, id: String) = Unit
-        override suspend fun deleteByIds(sourceId: Int, bookId: String, ids: List<String>) = Unit
-        override suspend fun deleteByBookIds(bookIds: List<String>) = Unit
-        override suspend fun deleteLegacyByIds(ids: List<String>) = Unit
-        override suspend fun deleteByBookIdAndIds(bookId: String, ids: List<String>) = Unit
-        override suspend fun deleteByIds(ids: List<String>) = Unit
-        override suspend fun updateEntities(vararg entities: ChapterContentEntity) = Unit
-        override suspend fun getAllEntities(): List<ChapterContentEntity> = emptyList()
+        override suspend fun update(chapterContent: ChapterContentEntity) {
+            rows[chapterContent.bookId to chapterContent.id] = chapterContent
+        }
+
+        override suspend fun get(bookId: Identifier.Book, id: Identifier.Chapter) = rows[bookId to id]
+        override suspend fun get(id: Identifier.Chapter) = rows.values.firstOrNull { it.id == id }
+        override suspend fun getId(bookId: Identifier.Book, id: Identifier.Chapter) = get(bookId, id)?.id
+        override suspend fun getId(id: Identifier.Chapter) = get(id)?.id
+        private fun idsFor(bookId: Identifier.Book) = rows.keys.filter { it.first == bookId }.map { it.second }
+        override suspend fun getIds(bookId: Identifier.Book) = idsFor(bookId)
+        override fun getIdsFlow(bookId: Identifier.Book) = flowOf(idsFor(bookId))
+        override suspend fun delete(bookId: Identifier.Book, id: Identifier.Chapter) { rows.remove(bookId to id) }
+        override suspend fun deleteByIds(bookId: Identifier.Book, ids: List<Identifier.Chapter>) {
+            rows.keys.removeAll { (owner, chapter) -> owner == bookId && chapter in ids }
+        }
+        override suspend fun deleteByBookIds(bookIds: List<Identifier.Book>) {
+            rows.keys.removeAll { it.first in bookIds }
+        }
+        override suspend fun clear(namespace: String) { rows.keys.removeAll { it.second.namespace == namespace } }
+        override suspend fun deleteByIds(ids: List<Identifier.Chapter>) { rows.keys.removeAll { it.second in ids } }
+        override suspend fun updateEntities(vararg entities: ChapterContentEntity) = entities.forEach { update(it) }
+        override suspend fun getAllEntities(namespace: String) = rows.values.filter { it.id.namespace == namespace }
     }
 }

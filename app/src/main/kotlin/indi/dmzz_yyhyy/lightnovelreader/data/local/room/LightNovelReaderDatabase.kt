@@ -7,9 +7,11 @@ import androidx.core.net.toUri
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
-import indi.dmzz_yyhyy.lightnovelreader.data.local.room.converter.ChapterReadingProgressMapConverter
+import indi.dmzz_yyhyy.lightnovelreader.data.local.legacy.UserDataEntity as LegacyUserDataEntity
+import indi.dmzz_yyhyy.lightnovelreader.data.local.room.converter.IdentifierConverter
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.converter.ListConverter
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.converter.UriConverter
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.converter.WorldCountConverter
@@ -20,6 +22,7 @@ import indi.dmzz_yyhyy.lightnovelreader.data.local.room.dao.BookshelfDao
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.dao.ChapterContentDao
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.dao.ChapterDownloadDao
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.dao.DownloadTaskDao
+import indi.dmzz_yyhyy.lightnovelreader.data.local.room.dao.DataSourceDao
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.dao.DailyCountDao
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.dao.FormattingRuleDao
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.dao.LinovelibChapterBookmarkDao
@@ -34,19 +37,27 @@ import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.ChapterContentEnt
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.ChapterDownloadEntity
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.DownloadTaskEntity
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.ChapterInformationEntity
+import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.DataSourceEntity
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.DailyCountEntity
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.FormattingRuleEntity
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.LinovelibChapterBookmarkEntity
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.UserDataEntity
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.UserReadingDataEntity
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.VolumeEntity
+import indi.dmzz_yyhyy.lightnovelreader.data.local.room.migration.NamespacedDataMigration
 import io.nightfish.lightnovelreader.api.book.WordCount
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.cbor.Cbor
+import java.io.File
 import io.nightfish.lightnovelreader.api.content.builder.buildContent
 import io.nightfish.lightnovelreader.api.content.builder.image
 import io.nightfish.lightnovelreader.api.content.builder.paragraph
 
 @Database(
     entities = [
+        DataSourceEntity::class,
         BookInformationEntity::class,
         VolumeEntity::class,
         ChapterInformationEntity::class,
@@ -62,10 +73,13 @@ import io.nightfish.lightnovelreader.api.content.builder.paragraph
         FormattingRuleEntity::class,
         LinovelibChapterBookmarkEntity::class
     ],
-    version = 27,
-    exportSchema = false
+    version = 28,
+    exportSchema = true
 )
+@TypeConverters(IdentifierConverter::class, ListConverter::class)
 abstract class LightNovelReaderDatabase : RoomDatabase() {
+    abstract fun dataSourceDao(): DataSourceDao
+    abstract fun backupAccess(): BackupAccess
     abstract fun bookInformationDao(): BookInformationDao
     abstract fun bookVolumesDao(): BookVolumesDao
     abstract fun chapterContentDao(): ChapterContentDao
@@ -88,39 +102,42 @@ abstract class LightNovelReaderDatabase : RoomDatabase() {
             synchronized(this) {
                 var instance = INSTANCE
                 if (instance == null) {
-                    instance = Room.databaseBuilder(
-                        context.applicationContext,
-                        LightNovelReaderDatabase::class.java,
-                        "light_novel_reader_database"
-                    )
-                        .addMigrations(
-                            MIGRATION_6_7,
-                            MIGRATION_7_8,
-                            MIGRATION_8_9,
-                            MIGRATION_9_10,
-                            MIGRATION_10_11,
-                            MIGRATION_11_12,
-                            MIGRATION_12_13,
-                            MIGRATION_13_14,
-                            MIGRATION_14_15,
-                            MIGRATION_15_16,
-                            MIGRATION_16_17,
-                            MIGRATION_17_18,
-                            MIGRATION_18_19,
-                            MIGRATION_19_20,
-                            MIGRATION_20_21,
-                            MIGRATION_21_22,
-                            MIGRATION_22_23,
-                            MIGRATION_23_24,
-                            MIGRATION_24_25,
-                            MIGRATION_25_26,
-                            MIGRATION_26_27
-                        )
+                    instance = builder(context, "light_novel_reader_database")
                         .allowMainThreadQueries()
                         .build()
                     INSTANCE = instance
                 }
                 return instance
+            }
+        }
+
+        private fun builder(context: Context, name: String) = Room.databaseBuilder(
+            context.applicationContext, LightNovelReaderDatabase::class.java, name
+        ).addMigrations(
+            MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10,
+            MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14,
+            MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18,
+            MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22,
+            MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26,
+            MIGRATION_26_27, NamespacedDataMigration
+        )
+
+        // 归档可能来自上游版本 19；已安装的叉版从原迁移链正常升级。
+        fun openFile(context: Context, file: File): LightNovelReaderDatabase =
+            builder(context, file.absolutePath).addMigrations(Backup19Migration)
+                .setJournalMode(JournalMode.TRUNCATE).build()
+
+        private val Backup19Migration = object : Migration(19, 28) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val namespaced = db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'datasource'")
+                    .use { it.moveToFirst() }
+                if (namespaced) {
+                    NamespacedDataMigration.upgradeUpstreamArchive(db)
+                } else {
+                    listOf(MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23,
+                        MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26, MIGRATION_26_27,
+                        NamespacedDataMigration).forEach { it.migrate(db) }
+                }
             }
         }
 
@@ -712,6 +729,7 @@ abstract class LightNovelReaderDatabase : RoomDatabase() {
         }
 
 
+        @OptIn(ExperimentalSerializationApi::class)
         private val MIGRATION_14_15 = object : Migration(14, 15) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("alter table user_reading_data rename to temp")
@@ -767,13 +785,15 @@ abstract class LightNovelReaderDatabase : RoomDatabase() {
                         )
                         contentValues.put(
                             "current_chapter_reading_progress_map",
-                            ChapterReadingProgressMapConverter.mapToByteArray(
+                            Cbor.encodeToByteArray(
+                                MapSerializer(String.serializer(), Float.serializer()),
                                 chapterReadingProgressMap
                             )
                         )
                         contentValues.put(
                             "max_chapter_reading_progress_map",
-                            ChapterReadingProgressMapConverter.mapToByteArray(
+                            Cbor.encodeToByteArray(
+                                MapSerializer(String.serializer(), Float.serializer()),
                                 chapterReadingProgressMap
                             )
                         )
@@ -1198,7 +1218,7 @@ abstract class LightNovelReaderDatabase : RoomDatabase() {
                 val oldEntities = buildList {
                     db.query("SELECT path, `group`, type, value FROM user_data").use { cursor ->
                         while (cursor.moveToNext()) {
-                            add(UserDataEntity(
+                            add(LegacyUserDataEntity(
                                 path = cursor.getString(0),
                                 group = cursor.getString(1),
                                 type = cursor.getString(2),
@@ -1207,7 +1227,7 @@ abstract class LightNovelReaderDatabase : RoomDatabase() {
                         }
                     }
                 }
-                val migratedEntities = UserDataEntity.migrateLegacyPaths(
+                val migratedEntities = LegacyUserDataEntity.migrateLegacyPaths(
                     oldEntities,
                     preserveLegacyDefaults = true
                 )

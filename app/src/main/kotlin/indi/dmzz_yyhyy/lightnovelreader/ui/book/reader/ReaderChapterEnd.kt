@@ -92,7 +92,7 @@ fun ReaderChapterEnd(
 
 internal fun ChapterContentUiState.toChapterEndContext(bookId: String) = ChapterEndContext(
     bookId = bookId,
-    chapterId = id.substringBefore('_'),
+    chapterId = id.id.substringBefore('_'),
     chapterTitle = title,
-    refererChapterPageId = sourceContent.lastLinovelibChapterPageId(id)
+    refererChapterPageId = sourceContent.lastLinovelibChapterPageId(id.id)
 )

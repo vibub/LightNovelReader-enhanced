@@ -1,27 +1,19 @@
 package indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity
 
-import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
-import kotlinx.serialization.Serializable
+import androidx.room.ColumnInfo
+import indi.dmzz_yyhyy.lightnovelreader.data.local.backup.BackupGroup
+import indi.dmzz_yyhyy.lightnovelreader.data.local.backup.BackupTable
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 
-@Serializable
-@Entity(
-    tableName = "chapter_information",
-    primaryKeys = ["source_id", "book_id", "id"],
-    indices = [Index(value = ["id"])]
-)
+@Entity(tableName = "chapter_information", primaryKeys = ["book_id", "id"], indices = [Index("id")])
+@BackupTable(BackupGroup.CACHE, "id", "chapter")
 data class ChapterInformationEntity(
-    val id: String,
+    val id: Identifier.Chapter,
     val title: String,
-    @ColumnInfo(name = "book_id", defaultValue = "''")
-    val bookId: String = "",
-    @ColumnInfo(name = "source_id", defaultValue = "-1")
-    val sourceId: Int = LEGACY_SOURCE_ID
-): Mergeable<ChapterInformationEntity> {
+    @ColumnInfo(name = "book_id")
+    val bookId: Identifier.Book = unscopedCacheBook(id.namespace)
+) : Mergeable<ChapterInformationEntity> {
     override fun merge(new: ChapterInformationEntity): ChapterInformationEntity = new
-
-    companion object {
-        const val LEGACY_SOURCE_ID = -1
-    }
 }

@@ -3,6 +3,8 @@ package indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity
 import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
+import indi.dmzz_yyhyy.lightnovelreader.data.local.backup.BackupGroup
+import indi.dmzz_yyhyy.lightnovelreader.data.local.backup.BackupTable
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -11,6 +13,7 @@ import kotlinx.serialization.Serializable
     primaryKeys = ["source_id", "book_id"],
     indices = [Index(value = ["state"])]
 )
+@BackupTable(BackupGroup.CACHE, "source_id", "source_id")
 data class DownloadTaskEntity(
     @ColumnInfo(name = "source_id")
     val sourceId: Int,
@@ -38,4 +41,7 @@ data class DownloadTaskEntity(
     val errorMessage: String? = null,
     @ColumnInfo(name = "updated_at")
     val updatedAt: Long = System.currentTimeMillis()
-)
+) : Mergeable<DownloadTaskEntity> {
+    override fun merge(new: DownloadTaskEntity): DownloadTaskEntity =
+        if (new.updatedAt >= updatedAt) new else this
+}

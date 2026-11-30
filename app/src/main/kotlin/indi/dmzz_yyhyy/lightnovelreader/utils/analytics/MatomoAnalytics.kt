@@ -32,8 +32,8 @@ class MatomoAnalytics @Inject constructor(
     }
 
     suspend fun initialize() {
-        isStatisticsEnabled = if (BuildConfig.DEBUG) false
-        else userDataRepository.booleanUserData(UserDataPath.Settings.App.Statistics.path)
+        isStatisticsEnabled = if (BuildConfig.DEV_BUILD) false
+        else userDataRepository.userData(UserDataPath.Settings.App.Statistics)
             .getOrDefault(true)
 
         if (!isStatisticsEnabled) return
@@ -51,7 +51,7 @@ class MatomoAnalytics @Inject constructor(
 
     private fun buildAppInfo(): String {
         val version = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
-        val buildType = if (BuildConfig.DEBUG) "debug" else "release"
+        val buildType = BuildConfig.BUILD_TYPE
         return "$version, $buildType"
     }
 

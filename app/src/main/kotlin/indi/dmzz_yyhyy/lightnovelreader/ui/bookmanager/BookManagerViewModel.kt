@@ -12,11 +12,14 @@ import indi.dmzz_yyhyy.lightnovelreader.data.download.DownloadProgressRepository
 import indi.dmzz_yyhyy.lightnovelreader.data.download.DownloadType
 import indi.dmzz_yyhyy.lightnovelreader.data.local.OfflineContentCache
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.LightNovelReaderDatabase
-import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.ChapterContentEntity
+import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.unscopedCacheBook
+import indi.dmzz_yyhyy.lightnovelreader.utils.toLegacyCompatibleSourceId
 import indi.dmzz_yyhyy.lightnovelreader.data.storage.StorageUsageRepository
 import indi.dmzz_yyhyy.lightnovelreader.data.storage.StorageUsageSnapshot
+import indi.dmzz_yyhyy.lightnovelreader.data.web.WebBookDataSourceProvider
 import indi.dmzz_yyhyy.lightnovelreader.data.work.CacheBookWork
 import indi.dmzz_yyhyy.lightnovelreader.data.work.ExportBookToEPUBWork
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -29,6 +32,7 @@ import javax.inject.Inject
 
 @HiltViewModel
 class BookManagerViewModel @Inject constructor(
+    private val sourceProvider: WebBookDataSourceProvider,
     private val bookRepository: BookRepository,
     private val downloadProgressRepository: DownloadProgressRepository,
     private val database: LightNovelReaderDatabase,
@@ -79,10 +83,10 @@ class BookManagerViewModel @Inject constructor(
         workManager.cancelUniqueWork(workName(item))
         if (item.type == DownloadType.CACHE) {
             // 兼容升级前使用全局 cache:$bookId 命名的任务。
-            workManager.cancelUniqueWork(CacheBookWork.ofId(item.bookId))
+            workManager.cancelUniqueWork(CacheBookWork.ofId(item.bookId.id))
             viewModelScope.launch(Dispatchers.IO) {
                 bookRepository.cancelCachedBook(
-                    bookId = item.bookId,
+                    bookId = item.bookId.id,
                     sourceId = item.sourceId,
                     sourceKey = item.sourceKey
                 )
@@ -97,14 +101,14 @@ class BookManagerViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 bookRepository.pauseCachedBook(
-                    bookId = item.bookId,
+                    bookId = item.bookId.id,
                     sourceId = item.sourceId,
                     sourceKey = item.sourceKey
                 )
                 downloadProgressRepository.persistState(item, DownloadItemState.PAUSED)
                 workManager.cancelUniqueWork(workName(item))
                 // 兼容升级前使用全局 cache:$bookId 命名的任务。
-                workManager.cancelUniqueWork(CacheBookWork.ofId(item.bookId))
+                workManager.cancelUniqueWork(CacheBookWork.ofId(item.bookId.id))
             }.onFailure {
                 item.state = DownloadItemState.FAILED
             }
@@ -121,7 +125,7 @@ class BookManagerViewModel @Inject constructor(
             runCatching {
                 downloadProgressRepository.persistState(item, DownloadItemState.RUNNING)
                 bookRepository.resumeCachedBook(
-                    bookId = item.bookId,
+                    bookId = item.bookId.id,
                     sourceId = item.sourceId,
                     sourceKey = item.sourceKey
                 )
@@ -143,7 +147,7 @@ class BookManagerViewModel @Inject constructor(
             runCatching {
                 downloadProgressRepository.persistState(item, DownloadItemState.RUNNING)
                 bookRepository.retryCachedBook(
-                    bookId = item.bookId,
+                    bookId = item.bookId.id,
                     sourceId = item.sourceId,
                     sourceKey = item.sourceKey
                 )
@@ -156,7 +160,7 @@ class BookManagerViewModel @Inject constructor(
 
     private fun workName(item: DownloadItem): String = when (item.type) {
         DownloadType.EPUB_EXPORT -> ExportBookToEPUBWork.ofId(item.bookId)
-        DownloadType.CACHE -> CacheBookWork.ofId(item.sourceId, item.bookId)
+        DownloadType.CACHE -> CacheBookWork.ofId(item.sourceId, item.bookId.id)
     }
 
     fun loadLocalBooks() {
@@ -173,7 +177,7 @@ class BookManagerViewModel @Inject constructor(
         localBookManagerUiState.sortReverse = reverse
     }
 
-    fun enterLocalBookSelection(id: String? = null) {
+    fun enterLocalBookSelection(id: Identifier.Book? = null) {
         localBookManagerUiState.isSelecting = true
         localBookManagerUiState.selectedIds = buildSet {
             addAll(localBookManagerUiState.selectedIds)
@@ -186,7 +190,7 @@ class BookManagerViewModel @Inject constructor(
         localBookManagerUiState.selectedIds = emptySet()
     }
 
-    fun toggleLocalBookSelect(id: String) {
+    fun toggleLocalBookSelect(id: Identifier.Book) {
         localBookManagerUiState.selectedIds =
             localBookManagerUiState.selectedIds.toMutableSet().apply {
                 if (!add(id)) remove(id)
@@ -213,7 +217,7 @@ class BookManagerViewModel @Inject constructor(
         }
     }
 
-    fun clearBookData(bookId: String, targets: List<LocalBookClearTarget>) {
+    fun clearBookData(bookId: Identifier.Book, targets: List<LocalBookClearTarget>) {
         viewModelScope.launch(Dispatchers.IO) {
             val count = clearBookDataItems(bookId, targets)
             if (count > 0) _clearedItemsFlow.emit(count)
@@ -224,16 +228,10 @@ class BookManagerViewModel @Inject constructor(
         val ids = localBookManagerUiState.selectedIds.toList()
         if (ids.isEmpty()) return 0
         localBookManagerUiState.isDeleting = true
-        val chapterIds = database.bookVolumesDao()
-            .getVolumeEntitiesByBookIds(ids)
-            .flatMap { it.chapterIds }
-            .distinct()
         ids.forEach { bookRepository.clearCachedBook(it) }
         database.withTransaction {
+            // 无明确归属的旧正文不跟随单本删除，避免误删可能供其他书籍使用的缓存。
             database.chapterContentDao().deleteByBookIds(ids)
-            if (chapterIds.isNotEmpty()) {
-                database.chapterContentDao().deleteLegacyByIds(chapterIds)
-            }
             database.bookInformationDao().deleteByIds(ids)
         }
         storageUsageRepository.invalidateSnapshot()
@@ -247,7 +245,11 @@ class BookManagerViewModel @Inject constructor(
     }
 
     suspend fun clearOrphanedDataItems(): Int {
-        val volumeEntities = database.bookVolumesDao().getAllVolumeEntities()
+        val source = sourceProvider.value.id
+        val namespace = source.sourceNamespace
+        val sourceId = source.toLegacyCompatibleSourceId()
+        val unscoped = unscopedCacheBook(namespace)
+        val volumeEntities = database.bookVolumesDao().getAllVolumeEntities(namespace)
         val linkedBookIds = volumeEntities.map { it.bookId }.toSet()
         val linkedChapterIds = volumeEntities
             .flatMap { it.chapterIds }
@@ -256,38 +258,38 @@ class BookManagerViewModel @Inject constructor(
             .flatMap { volume -> volume.chapterIds.map { volume.bookId to it } }
             .toSet()
         val orphanChapterInfoIds = database.bookVolumesDao()
-            .getAllChapterInformationEntities()
+            .getAllChapterInformationEntities(namespace)
             .map { it.id }
             .filterNot(linkedChapterIds::contains)
         val orphanChapterContentEntities = database.chapterContentDao()
-            .getAllEntities()
+            .getAllEntities(namespace)
             .filter { entity ->
-                if (entity.bookId.isBlank()) entity.id !in linkedChapterIds
+                if (entity.bookId == unscoped) entity.id !in linkedChapterIds
                 else entity.bookId to entity.id !in linkedChapterKeys
             }
         val orphanDownloadEntities = database.chapterDownloadDao()
             .getAll()
-            .filter { entity -> entity.bookId to entity.chapterId !in linkedChapterKeys }
+            .filter { entity ->
+                entity.sourceId == sourceId &&
+                    (Identifier.Book(namespace, entity.bookId) to Identifier.Chapter(namespace, entity.chapterId)) !in linkedChapterKeys
+            }
         val orphanChapterImageKeys = buildSet {
-            orphanChapterContentEntities.forEach { entity ->
-                add(Triple(entity.sourceId, entity.bookId, entity.id))
+            orphanChapterContentEntities.filter { it.bookId != unscoped }.forEach { entity ->
+                add(entity.bookId.id to entity.id.id)
             }
             orphanDownloadEntities.forEach { entity ->
-                add(Triple(entity.sourceId, entity.bookId, entity.chapterId))
+                add(entity.bookId to entity.chapterId)
             }
         }
-        val orphanBookImageKeys = buildSet {
-            orphanChapterImageKeys
-                .filter { (_, bookId, _) -> bookId.isNotBlank() && bookId !in linkedBookIds }
-                .forEach { (sourceId, bookId, _) -> add(sourceId to bookId) }
-        }
+        val linkedBookKeys = linkedBookIds.mapTo(hashSetOf()) { it.id }
+        val orphanBookImageKeys = orphanChapterImageKeys.mapTo(hashSetOf()) { it.first } - linkedBookKeys
 
         database.withTransaction {
             if (orphanChapterInfoIds.isNotEmpty()) {
                 database.bookVolumesDao().deleteChapterInformationByIds(orphanChapterInfoIds)
             }
             orphanChapterContentEntities.forEach { entity ->
-                database.chapterContentDao().delete(entity.sourceId, entity.bookId, entity.id)
+                database.chapterContentDao().delete(entity.bookId, entity.id)
             }
             orphanDownloadEntities.forEach { entity ->
                 database.chapterDownloadDao().delete(
@@ -297,10 +299,10 @@ class BookManagerViewModel @Inject constructor(
                 )
             }
         }
-        orphanChapterImageKeys.forEach { (sourceId, bookId, chapterId) ->
+        orphanChapterImageKeys.forEach { (bookId, chapterId) ->
             offlineContentCache.deleteChapterImages(sourceId, bookId, chapterId)
         }
-        orphanBookImageKeys.forEach { (sourceId, bookId) ->
+        orphanBookImageKeys.forEach { bookId ->
             offlineContentCache.deleteBookImages(sourceId, bookId)
         }
         storageUsageRepository.invalidateSnapshot()
@@ -308,7 +310,10 @@ class BookManagerViewModel @Inject constructor(
         return orphanChapterInfoIds.size + orphanChapterContentEntities.size + orphanDownloadEntities.size
     }
 
-    suspend fun clearBookDataItems(bookId: String, targets: List<LocalBookClearTarget>): Int {
+    suspend fun clearBookDataItems(
+        bookId: Identifier.Book,
+        targets: List<LocalBookClearTarget>
+    ): Int {
         if (targets.isEmpty()) return 0
 
         val volumeEntities = database.bookVolumesDao().getVolumeEntitiesByBookId(bookId)
@@ -318,12 +323,7 @@ class BookManagerViewModel @Inject constructor(
         val targetSet = targets.toSet()
         val hasReadingRecord = database.userReadingDataDao().getEntity(bookId) != null
         val chapterContentCount = if (LocalBookClearTarget.ChapterContent in targetSet) {
-            database.chapterContentDao().getAllEntities().count { entity ->
-                entity.bookId == bookId ||
-                        (entity.sourceId == ChapterContentEntity.LEGACY_SOURCE_ID &&
-                                entity.bookId == ChapterContentEntity.LEGACY_BOOK_ID &&
-                                entity.id in chapterIds)
-            }
+            database.chapterContentDao().getIds(bookId).size
         } else {
             0
         }
@@ -333,16 +333,11 @@ class BookManagerViewModel @Inject constructor(
         }
         database.withTransaction {
             if (LocalBookClearTarget.VolumeAndChapterIndex in targetSet) {
-                if (chapterIds.isNotEmpty()) {
-                    database.bookVolumesDao().deleteChapterInformationByIds(chapterIds)
-                }
+                database.bookVolumesDao().deleteChapterInformation(bookId)
                 database.bookVolumesDao().deleteByBookIds(listOf(bookId))
             }
             if (LocalBookClearTarget.ChapterContent in targetSet) {
                 database.chapterContentDao().deleteByBookIds(listOf(bookId))
-                if (chapterIds.isNotEmpty()) {
-                    database.chapterContentDao().deleteLegacyByIds(chapterIds)
-                }
             }
             if (LocalBookClearTarget.ReadingRecord in targetSet && hasReadingRecord) {
                 database.userReadingDataDao().deleteByIds(listOf(bookId))
@@ -371,8 +366,10 @@ class BookManagerViewModel @Inject constructor(
     }
 
     private suspend fun updateLocalBooks(snapshot: StorageUsageSnapshot, loading: Boolean) {
-        val volumes = database.bookVolumesDao().getAllVolumeEntities()
-        val readingData = database.userReadingDataDao().getAll()
+        val volumes =
+            database.bookVolumesDao().getAllVolumeEntities(sourceProvider.value.id.sourceNamespace)
+        val readingData =
+            database.userReadingDataDao().getAll(sourceProvider.value.id.sourceNamespace)
         val bookReadingBytesMap = database.storageStatsDao()
             .getUserReadingBytes()
             .associate { it.id to it.bytes }
@@ -382,7 +379,9 @@ class BookManagerViewModel @Inject constructor(
             .mapValues { (_, list) -> list.size }
         val bookLastReadTimeMap = readingData.associate { it.id to it.lastReadTime }
 
-        val bookList = snapshot.books.map { usage ->
+        val bookList =
+            snapshot.books.filter { it.bookId.namespace == sourceProvider.value.id.sourceNamespace }
+                .map { usage ->
             val readingRecordBytes = bookReadingBytesMap[usage.bookId] ?: 0L
             LocalBookItem(
                 id = usage.bookId,

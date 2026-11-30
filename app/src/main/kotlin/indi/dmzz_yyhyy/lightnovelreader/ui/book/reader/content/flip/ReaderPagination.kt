@@ -15,7 +15,7 @@ import indi.dmzz_yyhyy.lightnovelreader.data.content.component.paragraphSpacing
 import io.nightfish.lightnovelreader.api.content.component.AbstractContentComponent
 import io.nightfish.lightnovelreader.api.content.component.AbstractDivisibleContentComponent
 import io.nightfish.lightnovelreader.api.content.component.data.AbstractContentComponentData
-import io.nightfish.lightnovelreader.api.content.component.data.Divisible
+import io.nightfish.lightnovelreader.api.content.component.data.cap.Divisible
 import io.nightfish.lightnovelreader.api.content.component.data.ImageComponentData
 import io.nightfish.lightnovelreader.api.content.component.data.ParagraphComponentData
 import io.nightfish.lightnovelreader.api.ui.ReaderStyle

@@ -3,10 +3,8 @@ package indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.explore
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.LinovelibConstants
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.book.LinovelibWebsiteDataSource
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.net.LinovelibJsoup
-import io.nightfish.lightnovelreader.api.web.search.SearchResult
+import io.nightfish.lightnovelreader.api.web.OptionValues
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.takeWhile
-import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.jsoup.Jsoup
 import org.junit.Assert.assertEquals
@@ -22,11 +20,11 @@ class LinovelibExplorePageProviderTest {
 
         assertEquals(
             LinovelibExplorePage.entries.map { it.pageId },
-            provider.explorePageIdList
+            provider.exploreTapPages.keys.toList()
         )
         assertEquals(
             LinovelibExplorePage.entries.map { it.title },
-            provider.explorePageIdList.map { provider.exploreTapPageDataSourceMap.getValue(it).title }
+            provider.exploreTapPages.values.map { it.title }
         )
     }
 
@@ -48,17 +46,11 @@ class LinovelibExplorePageProviderTest {
 
         provider.registerPublishingHousePages(listOf(publishingHouse))
 
-        val dataSource = provider.exploreExpandedPageDataSourceMap
-            .getValue(publishingHouse.expandedPageDataSourceId)
-        val results = dataSource
-            .getResultFlow()
-            .takeWhile { it !is SearchResult.End }
-            .toList()
-        assertEquals("筛选", dataSource.title)
-        assertEquals(
-            listOf("7001", "7002", "7003"),
-            results.filterIsInstance<SearchResult.MultipleBook>().map { it.bookId }
-        )
+        val dataSource = provider.exploreExpandedPages
+            .getValue(publishingHouse.expandedPageDataSourceId) as LinovelibFilterPageDataSource
+        val page = dataSource.loadFilteredPage(1, OptionValues.Empty)
+        assertEquals(publishingHouse.title, dataSource.title)
+        assertEquals(listOf("7001", "7002", "7003"), page.bookIds)
     }
 
     @Test

@@ -25,11 +25,12 @@ android {
         minSdk = 24
         targetSdk = 37
         // 版本号为x.y.z则versionCode为x*1000000+y*10000+z*1000+debug版本号(开发需要时迭代, 三位数)
-        versionCode = 1_03_03_015
+        versionCode = 1_03_03_016
         versionName = "1.3.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("boolean", "BENCHMARK", "false")
+        buildConfigField("boolean", "DEV_BUILD", "false")
         vectorDrawables {
             useSupportLibrary = true
         }
@@ -51,6 +52,7 @@ android {
             applicationIdSuffix = ".debug"
             isDebuggable = true
             isJniDebuggable = true
+            buildConfigField("boolean", "DEV_BUILD", "true")
             vcsInfo.include = false
             versionNameSuffix = "-" + defaultConfig.versionCode.toString()
         }
@@ -79,6 +81,17 @@ android {
             buildConfigField("boolean", "BENCHMARK", "true")
         }
 
+        register("perf") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-" + defaultConfig.versionCode.toString() + "-perf"
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("debug")
+            isDebuggable = false
+            isMinifyEnabled = false
+            buildConfigField("boolean", "DEV_BUILD", "true")
+        }
+
         base {
             archivesName = "LightNovelReader-${defaultConfig.versionName}"
         }
@@ -101,6 +114,10 @@ android {
 }
 
 androidComponents {
+    onVariants(selector().withBuildType("perf")) { variant ->
+        variant.sources.res?.addStaticSourceDirectory("src/debug/res")
+    }
+
     onVariants(selector().withBuildType("snapshot")) { variant ->
         variant.outputs.forEach { output ->
             val outputImpl = output as com.android.build.api.variant.impl.VariantOutputImpl
@@ -184,6 +201,7 @@ dependencies {
     // Room
     implementation(libs.room.runtime)
     ksp(libs.room.compiler)
+    ksp(project(":app-compiler"))
     implementation(libs.room.ktx)
     // Splash API
     // WorkManager
@@ -195,8 +213,6 @@ dependencies {
     implementation(libs.kotlinx.serialization.cbor)
     // Swipe
     implementation(libs.swipe)
-    // Chart
-    implementation(libs.vico.compose.m3)
     // Potato Auto Proxy
     implementation(project(":proxy"))
     // Shimmer
@@ -254,3 +270,5 @@ tasks.register("printVersionCode") {
         println(android.defaultConfig.versionCode)
     }
 }
+
+ksp { arg("room.schemaLocation", "$projectDir/schemas") }

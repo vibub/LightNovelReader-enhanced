@@ -114,8 +114,9 @@
     <string name="font_file_error">字體文件錯誤或已損壞, 請您檢查後導入</string>
     <string name="settings_data_source_pending_title">切換到 %s</string>
     <string name="settings_data_source_pending_desc">
-        系統將清除快取並重新啟動。當下次切換回「%s」時，您目前的資料將可再次使用。
+        應用程式將重新啟動，「%s」的資料會保留。
     </string>
+    <string name="settings_data_source_change_failed">無法切換資料來源，請重試。</string>
     <string name="plugin_invalid_title">無效外掛</string>
     <string name="plugin_invalid_desc">無法取得外掛資訊，外掛可能無效或損壞</string>
     <string name="plugin_disabled">不可用</string>
@@ -395,7 +396,7 @@
     <string name="search_no_results">找不到內容</string>
     <string name="search_no_results_desc">檢查拼字，或換個關鍵字再試</string>
     <string name="search_results_title">\"%1$s\" 的搜尋結果 (%2$d%3$s)</string>
-    <string name="search_history">搜尋歷史</string>
+    <string name="explore_search_history">搜尋歷史</string>
     <string name="start_reading">開始閱讀</string>
     <string name="continue_reading">繼續閱讀</string>
     <string name="resume_last_reading">繼續上次閱讀</string>
@@ -404,6 +405,9 @@
     <string name="book_completed">已完結</string>
     <string name="book_ongoing">連載中</string>
     <string name="initial_letter">首字母</string>
+    <string name="explore_filter_title">篩選</string>
+    <string name="explore_filter_label">%1$s：%2$s</string>
+    <string name="explore_filter_selection_limit">最多可選 %1$d 項。</string>
     <string name="filter_by_initial_letter">首字母篩選</string>
     <string name="filter_by_initial_letter_desc">根據小說標題的拼音首字母篩選。</string>
     <string name="publishing_house">文庫</string>
@@ -460,8 +464,8 @@
     <string name="log_source">日誌來源</string>
     <string name="log_clear">刪除所有暫存日誌 Logs</string>
     <string name="log_clear_desc">清除應用程式快取時，這些暫存日誌也將被刪除</string>
-    <string name="auto_scroll">自動捲動</string>
-    <string name="word_wrap">自動換行</string>
+    <string name="log_auto_scroll">自動捲動</string>
+    <string name="log_word_wrap">自動換行</string>
     <string name="log_shared">分享的日誌</string>
     <string name="log_crash">App 當機</string>
     <string name="log_empty_list">空日誌列表</string>
@@ -472,44 +476,20 @@
     <string name="detail_info_updated_on">更新</string>
     <string name="detail_info_tags">標籤</string>
     <string name="detail_info_stats">統計</string>
-    <string name="view_daily">日</string>
-    <string name="view_weekly">週</string>
-    <string name="view_monthly">月</string>
-    <string name="view_yearly">年</string>
-    <string name="activity">活動</string>
-    <string name="calendar">日曆</string>
-    <string name="activity_first_read">第一次讀了</string>
+    <string name="stats_calendar">日曆</string>
     <string name="activity_collections">已收藏</string>
-    <string name="activity_finished">已讀完</string>
-    <string name="activity_etc"> 等 %d 本書</string>
-    <string name="activity_reading_time">閱讀時長</string>
-    <string name="activity_read">讀過</string>
     <plurals name="n_books">
         <item quantity="other">%d 本書</item>
     </plurals>
-    <string name="time_distribution">時間分佈</string>
-    <string name="reading_details">閱讀詳情</string>
-    <string name="to">至</string>
     <string name="heatmap_indicator_less">少</string>
     <string name="heatmap_indicator_more">多 (%d+)</string>
-    <string name="time_range">時間範圍</string>
-    <string name="first_seen">最早 - %s</string>
-    <string name="last_seen">最晚 - %s</string>
-    <string name="no_records">沒有記錄</string>
-    <string name="total_record">總記錄</string>
-    <string name="reading_sessions">閱讀會話</string>
-    <string name="reading_duration">閱讀時長</string>
-    <string name="reading_duration_unit">時 %d 分</string>
+    <string name="stats_no_records">沒有記錄</string>
+    <string name="stats_reading_sessions">閱讀會話</string>
     <string name="cached">已快取</string>
     <string name="cached_false">未快取</string>
-    <string name="others">其他</string>
-    <string name="unit_hour_clock">時</string>
     <string name="unit_hours">&#160;小時&#160;</string>
     <string name="unit_minutes">&#160;分鐘&#160;</string>
     <string name="unit_seconds">&#160;秒</string>
-    <string name="detail_of_date">%1$s 的閱讀時長</string>
-    <string name="week_label_format">第%d週</string>
-    <string name="detail_of_week">第%d週的閱讀時長</string>
     <string name="book_rules">書本規則</string>
     <string name="detail_info_stats_content">%1$s 字\n共計 %2$d 卷, %3$d 章節</string>
     <string name="mark_all_read_desc">將這本書截至目前的所有章節標為已讀。後續更新的章節將不受影響。</string>
@@ -527,7 +507,7 @@
     <string name="rule_match">匹配內容</string>
     <string name="rule_replacement">替換為</string>
     <string name="rule_is_regex">使用正則匹配</string>
-    <string name="edit_rule">編輯規則</string>
+    <string name="rule_edit">編輯規則</string>
     <string name="text_field_required">此欄位必填。</string>
     <string name="load_failed">載入失敗</string>
     <string name="error_book_title">未知內容</string>
@@ -842,4 +822,5 @@
     <string name="reader_style_preview_2">我們總是在夜晚保持清醒，拚命地抓住每一寸屬於自己的時間，尋找每一個能寄託心靈的空間。</string>
     <string name="reader_style_preview_3">我們不清楚各自在白晝受到怎樣的灼燒，但我們同樣享受那首徹夜之歌。</string>
     <string name="reader_style_preview_4">LightNovelReader是送給所有小說愛好者的禮物。</string>
+    <string name="stats_trend_change">變化</string>
 </resources>

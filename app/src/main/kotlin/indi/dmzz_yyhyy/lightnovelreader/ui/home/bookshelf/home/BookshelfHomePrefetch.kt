@@ -1,5 +1,6 @@
 package indi.dmzz_yyhyy.lightnovelreader.ui.home.bookshelf.home
 
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 import androidx.compose.runtime.Immutable
 
 internal enum class BookshelfBookSection {
@@ -10,41 +11,47 @@ internal enum class BookshelfBookSection {
 
 internal data class BookshelfBookListItem(
     val section: BookshelfBookSection,
-    val id: String,
+    val id: Identifier.Book,
 )
 
 @Immutable
 data class BookshelfVisibleWindow(
-    val detailBookIds: Set<String> = emptySet(),
-    val updatedBookIds: Set<String> = emptySet(),
+    val detailBookIds: Set<Identifier.Book> = emptySet(),
+    val updatedBookIds: Set<Identifier.Book> = emptySet(),
 )
 
 internal fun parseBookshelfBookListItemKey(key: Any?): BookshelfBookListItem? {
-    val value = key?.toString() ?: return null
+    val value = key as? String ?: return null
+    val id = value.substringAfter('_', "").let {
+        runCatching { Identifier.parseAs<Identifier.Book>(it) }.getOrNull()
+    } ?: return null
     return when {
         value.startsWith("updated_") -> BookshelfBookListItem(
             section = BookshelfBookSection.Updated,
-            id = value.removePrefix("updated_")
+            id = id
         )
         value.startsWith("pinned_") -> BookshelfBookListItem(
             section = BookshelfBookSection.Pinned,
-            id = value.removePrefix("pinned_")
+            id = id
         )
         value.startsWith("book_") -> BookshelfBookListItem(
             section = BookshelfBookSection.All,
-            id = value.removePrefix("book_")
+            id = id
         )
         else -> null
-    }?.takeIf { it.id.isNotBlank() }
+    }
 }
+
+private fun parseBookId(value: String): Identifier.Book? =
+    runCatching { Identifier.parseAs<Identifier.Book>(value) }.getOrNull()
 
 internal fun createBookshelfVisibleWindow(
     visibleItemKeys: List<Any?>,
-    updatedBookIds: List<String>,
+    updatedBookIds: List<Identifier.Book>,
     updatedExpanded: Boolean,
-    pinnedBookIds: List<String>,
+    pinnedBookIds: List<Identifier.Book>,
     pinnedExpanded: Boolean,
-    allBookIds: List<String>,
+    allBookIds: List<Identifier.Book>,
     allExpanded: Boolean,
     prefetchDistance: Int = 4,
     initialWindowSize: Int = 8,
@@ -70,8 +77,8 @@ internal fun createBookshelfVisibleWindow(
         ),
     )
 
-    val detailIds = linkedSetOf<String>()
-    val updatedIds = linkedSetOf<String>()
+    val detailIds = linkedSetOf<Identifier.Book>()
+    val updatedIds = linkedSetOf<Identifier.Book>()
     val visibleItems = visibleItemKeys.mapNotNull(::parseBookshelfBookListItemKey)
         .filter { item ->
             sections.firstOrNull { it.section == item.section }
@@ -121,6 +128,6 @@ internal fun mergeLatestChapterTitle(
 
 private data class BookshelfVisibleSection(
     val section: BookshelfBookSection,
-    val bookIds: List<String>,
+    val bookIds: List<Identifier.Book>,
     val expanded: Boolean,
 )

@@ -5,8 +5,9 @@ import android.content.Context
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import dagger.hilt.android.HiltAndroidApp
-import indi.dmzz_yyhyy.lightnovelreader.data.logging.LoggerRepository
 import indi.dmzz_yyhyy.lightnovelreader.data.download.DownloadWorkScheduler
+import indi.dmzz_yyhyy.lightnovelreader.data.local.LocalDataManager
+import indi.dmzz_yyhyy.lightnovelreader.data.logging.LoggerRepository
 import indi.dmzz_yyhyy.lightnovelreader.data.plugin.PluginManager
 import indi.dmzz_yyhyy.lightnovelreader.data.plugin.store.PluginUpdateCheckRepository
 import indi.dmzz_yyhyy.lightnovelreader.data.userdata.UserDataRepository
@@ -39,6 +40,9 @@ class LightNovelReaderApplication : Application(), Configuration.Provider {
     @Inject
     lateinit var matomoAnalytics: MatomoAnalytics
 
+    @Inject
+    lateinit var localDataManager: LocalDataManager
+
     override val workManagerConfiguration: Configuration
         get() =
             Configuration.Builder()
@@ -56,8 +60,9 @@ class LightNovelReaderApplication : Application(), Configuration.Provider {
         if (BuildConfig.DEBUG) {
             System.setProperty("kotlinx.coroutines.debug", "on")
         }
-        // We have to ensure the plugin load before the activity start up, so we use run blocking here though it will block the main thread
+        // 进入界面前先迁移旧归档并加载插件，随后恢复持久化的下载队列。
         runBlocking {
+            localDataManager.migrateSourceArchives()
             pluginManager.initAllPlugin()
         }
         downloadWorkScheduler.start()
@@ -66,7 +71,7 @@ class LightNovelReaderApplication : Application(), Configuration.Provider {
             matomoAnalytics.trackAppLaunch()
             loggerRepository.startLogging()
             ProxyPool.enable =
-                userDataRepository.booleanUserData(UserDataPath.Settings.Data.IsUseProxy.path)
+                userDataRepository.userData(UserDataPath.Settings.Data.IsUseProxy)
                     .getOrDefault(false)
         }
     }

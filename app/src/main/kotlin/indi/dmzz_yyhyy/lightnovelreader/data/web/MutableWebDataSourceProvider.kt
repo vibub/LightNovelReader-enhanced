@@ -14,11 +14,14 @@ class MutableWebDataSourceProvider : WebBookDataSourceProvider {
     override fun isWebDataSourceFounded(): Boolean = _value.origin !is NotFoundWebDataSource
 
     fun update(webBookDataSource: WebBookDataSource) {
-        _value = ProxyCachedWebBookDataSource(
-            ProxyCoalescingWebBookDataSource(
-                ProxyPriorityWebBookDataSource(webBookDataSource)
-            )
-        )
+        _value = createWebDataSourceProxy(webBookDataSource)
     }
-
 }
+
+/** 前台和固定书源的后台任务共用同一代理链配置。 */
+internal fun createWebDataSourceProxy(source: WebBookDataSource): ProxyWebBookDataSource =
+    ProxyCachedWebBookDataSource(
+        ProxyCoalescingWebBookDataSource(
+            ProxyPriorityWebBookDataSource(source)
+        )
+    )
