@@ -6,6 +6,8 @@ import android.database.Cursor
 import androidx.room.withTransaction
 import androidx.sqlite.db.SimpleSQLiteQuery
 import androidx.sqlite.db.SupportSQLiteDatabase
+import indi.dmzz_yyhyy.lightnovelreader.data.local.OfflineContentCache
+import indi.dmzz_yyhyy.lightnovelreader.data.local.legacy.LocalDataArchiveManifest
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.GeneratedBackup
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.LightNovelReaderDatabase
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.insertRow
@@ -21,9 +23,6 @@ import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.UUID
-import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
-import java.util.zip.ZipOutputStream
 
 @Serializable
 data class BackupSelection(
@@ -44,8 +43,6 @@ data class BackupSelection(
     }
 }
 
-@Serializable
-private data class BackupManifest(val containerVersion: Int, val selection: BackupSelection)
 data class BackupTableInfo(
     val name: String,
     val group: BackupGroup,
@@ -58,9 +55,11 @@ data class BackupTableInfo(
 class SQLiteBackup(private val context: Context, private val database: LightNovelReaderDatabase) {
     suspend fun export(output: OutputStream, selection: BackupSelection) =
         withContext(Dispatchers.IO) {
-            val file = File.createTempFile("export-", ".sqlite", context.cacheDir)
+            val directory = temporaryDirectory("export")
+            val file = directory.resolve(SQLiteBackupArchive.DATABASE_ENTRY)
+            val checkActive = { coroutineContext.ensureActive() }
             try {
-                LightNovelReaderDatabase.openFile(context, file).use { destination ->
+                val resources = LightNovelReaderDatabase.openFile(context, file).use { destination ->
                     val target = destination.openHelper.writableDatabase
                     database.withTransaction {
                         // 目标库的事务须与写入操作在同一个 Room 事务线程上执行
@@ -153,81 +152,41 @@ class SQLiteBackup(private val context: Context, private val database: LightNove
                             target.endTransaction()
                         }
                     }
+                    SQLiteBackupResources(context).collect(target, directory, checkActive)
                 }
-                ZipOutputStream(output).use { zip ->
-                    zip.putNextEntry(ZipEntry("manifest.json"))
-                    zip.write(
-                        Json.encodeToString(
-                            BackupManifest(
-                                containerVersion = 1,
-                                selection = selection
-                            )
-                        ).toByteArray(Charsets.UTF_8)
-                    )
-                    zip.closeEntry()
-                    zip.putNextEntry(ZipEntry("database.sqlite"))
-                    file.inputStream().use { it.copyTo(zip) }
-                    zip.closeEntry()
-                }
+                SQLiteBackupArchive.write(output, file, selection, resources, checkActive)
             } finally {
-                deleteDatabaseFiles(file)
+                directory.deleteRecursively()
             }
         }
 
     suspend fun import(input: InputStream, overwrite: Boolean) = withContext(Dispatchers.IO) {
-        val directory = File(context.cacheDir, "import-${UUID.randomUUID()}").apply { mkdirs() }
-        val file = File(directory, "database.sqlite")
+        val directory = temporaryDirectory("import")
         try {
-            var legacy: File? = null
-            var manifest: BackupManifest? = null
-            ZipInputStream(input).use { zip ->
-                while (true) {
-                    val entry = zip.nextEntry ?: break
-                    when (entry.name) {
-                        "manifest.json" -> {
-                            require(manifest == null) { "Duplicate manifest" }
-                            manifest =
-                                Json.decodeFromString(zip.readBytes().toString(Charsets.UTF_8))
-                            require(manifest!!.containerVersion == 1) { "Unsupported backup container version" }
-                        }
-
-                        "database.sqlite" -> {
-                            require(!file.exists()) { "Duplicate database" }
-                            file.outputStream().use { zip.copyTo(it) }
-                        }
-
-                        "data" -> {
-                            require(legacy == null) { "Duplicate legacy data" }
-                            legacy = File(directory, "legacy.cbor").also { out ->
-                                out.outputStream().use { zip.copyTo(it) }
-                            }
-                        }
-
-                        else -> error("Unknown backup entry: ${entry.name}")
-                    }
-                    zip.closeEntry()
-                }
-            }
-            if (legacy != null) {
-                require(!file.exists() && manifest == null) { "Mixed backup formats" }
-                val converted = LegacyArchive(context).convertApp(legacy, directory)
-                importFiles(converted, overwrite, legacyArchive = true)
-            } else {
-                require(manifest != null && file.isFile) { "Incomplete backup" }
-                importFiles(listOf(file), overwrite)
-            }
+            val staged = SQLiteBackupArchive.read(input, directory) { coroutineContext.ensureActive() }
+            importFiles(
+                listOf(staged.database), overwrite,
+                resourceManifest = staged.resourceManifest,
+                resourceDirectory = staged.resourceDirectory
+            )
         } finally {
             directory.deleteRecursively()
         }
     }
+
+    private fun temporaryDirectory(prefix: String): File =
+        context.cacheDir.resolve("$prefix-${UUID.randomUUID()}").apply { check(mkdir()) }
 
     /** 先迁移并校验全部待导入数据, 再在一个事务中写入应用数据库 */
     suspend fun importFiles(
         files: List<File>,
         overwrite: Boolean,
         migrationMarker: Identifier.SettingPath? = null,
-        legacyArchive: Boolean = false
+        legacyArchive: Boolean = false,
+        resourceManifest: LocalDataArchiveManifest? = null,
+        resourceDirectory: File? = null
     ) {
+        val coroutine = currentCoroutineContext()
         val sources = mutableListOf<LightNovelReaderDatabase>()
         try {
             files.forEach { file ->
@@ -238,6 +197,9 @@ class SQLiteBackup(private val context: Context, private val database: LightNove
                     .use { require(it.moveToFirst() && it.getString(0) == "ok") { "Invalid SQLite backup" } }
                 db.query("PRAGMA foreign_key_check")
                     .use { require(!it.moveToFirst()) { "Invalid backup references" } }
+                if (resourceManifest != null) {
+                    SQLiteBackupResources(context).rewrite(db, resourceManifest, legacyArchive) { coroutine.ensureActive() }
+                }
                 // 覆盖前通过 Room 解码所有实体, 同时校验自定义转换器的数据
                 for (table in GeneratedBackup.tables) {
                     db.query("SELECT rowid FROM `${table.name}`").use { cursor ->
@@ -258,18 +220,22 @@ class SQLiteBackup(private val context: Context, private val database: LightNove
                 source.dataSourceDao().getAll().map { it.id }
             }.toSet()
             val importedNamespaces = importedSources.map { it.sourceNamespace }.toSet()
-            database.withTransaction {
-                val target = database.openHelper.writableDatabase
-                if (migrationMarker != null && database.userDataDao()
-                        .get(migrationMarker) != null
-                ) return@withTransaction
-                if (overwrite) clearSourceData(target, importedNamespaces, importedSources)
-                for (source in sources) {
-                    if (legacyArchive) LegacyArchive(context).prepareRuleIds(source, database)
-                    mergeDatabase(source, database)
+            val commit: suspend () -> Unit = {
+                database.withTransaction {
+                    val target = database.openHelper.writableDatabase
+                    if (migrationMarker != null && database.userDataDao()
+                            .get(migrationMarker) != null
+                    ) return@withTransaction
+                    if (overwrite) clearSourceData(target, importedNamespaces, importedSources)
+                    for (source in sources) {
+                        if (legacyArchive) LegacyArchive(context).prepareRuleIds(source, database)
+                        mergeDatabase(source, database)
+                    }
+                    if (migrationMarker != null) database.userDataDao().insert(migrationMarker, "true")
                 }
-                if (migrationMarker != null) database.userDataDao().insert(migrationMarker, "true")
             }
+            if (resourceDirectory != null) OfflineContentCache(context).restoreFiles(resourceDirectory, commit)
+            else commit()
         } finally {
             sources.forEach { it.close() }
         }

@@ -1,5 +1,7 @@
 package indi.dmzz_yyhyy.lightnovelreader.data.local.cbor
 
+import indi.dmzz_yyhyy.lightnovelreader.data.local.backup.BackupSelection
+import indi.dmzz_yyhyy.lightnovelreader.data.local.backup.SQLiteBackupArchive
 import indi.dmzz_yyhyy.lightnovelreader.data.local.legacy.LocalDataArchive
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -16,6 +18,58 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LocalDataArchiveTest {
+    @Test
+    fun sqliteArchiveRoundTripRestoresResourceBytesAndManifest() {
+        val directory = createTempDirectory("lnr-sqlite-resources").toFile()
+        try {
+            val databaseBytes = byteArrayOf(1, 2, 3)
+            val resourceBytes = byteArrayOf(4, 5, 6)
+            val database = directory.resolve("source.sqlite").apply { writeBytes(databaseBytes) }
+            val font = directory.resolve("font").apply { writeBytes(resourceBytes) }
+            val path = "fonts/11111111-2222-3333-4444-555555555555"
+            val uri = "file:///old/files/$path"
+            val output = ByteArrayOutputStream()
+            SQLiteBackupArchive.write(
+                output, database, BackupSelection(localBookCache = false),
+                listOf(LocalDataArchive.ResourceFile(uri, path, font))
+            )
+
+            val staging = directory.resolve("import").apply { check(mkdir()) }
+            val result = SQLiteBackupArchive.read(ByteArrayInputStream(output.toByteArray()), staging)
+            val resource = checkNotNull(result.resourceManifest).resources.single()
+            assertEquals(uri, resource.sourceUri)
+            assertEquals(path, resource.targetPath)
+            assertArrayEquals(databaseBytes, result.database.readBytes())
+            assertArrayEquals(resourceBytes, checkNotNull(result.resourceDirectory).resolve(path).readBytes())
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun sqliteArchiveVersionOneWithoutResourceFieldsRemainsReadable() {
+        val directory = createTempDirectory("lnr-sqlite-v1").toFile()
+        try {
+            val databaseBytes = byteArrayOf(1, 2, 3)
+            val output = ByteArrayOutputStream()
+            ZipOutputStream(output).use { zip ->
+                zip.putNextEntry(ZipEntry("manifest.json"))
+                zip.write("""{"containerVersion":1,"selection":{}}""".encodeToByteArray())
+                zip.closeEntry()
+                zip.putNextEntry(ZipEntry("database.sqlite"))
+                zip.write(databaseBytes)
+                zip.closeEntry()
+            }
+
+            val result = SQLiteBackupArchive.read(ByteArrayInputStream(output.toByteArray()), directory)
+            assertArrayEquals(databaseBytes, result.database.readBytes())
+            assertEquals(null, result.resourceManifest)
+            assertEquals(null, result.resourceDirectory)
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
     @Test
     fun roundTripKeepsDataAndResourceBytes() {
         val sourceDirectory = createTempDirectory("lnr-archive-source")

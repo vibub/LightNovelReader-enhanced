@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.core.net.toUri
 import dagger.hilt.android.qualifiers.ApplicationContext
+import indi.dmzz_yyhyy.lightnovelreader.data.local.legacy.LocalDataArchive
 import indi.dmzz_yyhyy.lightnovelreader.utils.ImageUtils
 import io.nightfish.lightnovelreader.api.book.BookInformation
 import io.nightfish.lightnovelreader.api.identifier.Identifier
@@ -11,6 +12,8 @@ import io.nightfish.lightnovelreader.api.book.ChapterContent
 import io.nightfish.lightnovelreader.api.content.component.data.ImageComponentData
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -284,6 +287,7 @@ class OfflineContentCache @Inject constructor(
         val backupDirectory = context.cacheDir.resolve(".lnr-restore-backup-${UUID.randomUUID()}")
         val restoreFiles = mutableListOf<RestoreFile>()
         val committedFiles = mutableListOf<RestoreFile>()
+        val filesDir = context.filesDir.canonicalFile
         try {
             var valid = true
             stagingDirectory.walkTopDown()
@@ -294,7 +298,10 @@ class OfflineContentCache @Inject constructor(
                         valid = false
                         return@forEach
                     }
-                    val destination = context.filesDir.resolve(relative)
+                    val destination = filesDir.resolve(relative)
+                    check(destination.canonicalFile == destination) {
+                        "备份资源目标不能是符号链接：$relative"
+                    }
                     restoreFiles += RestoreFile(
                         source = source,
                         relativePath = relative,
@@ -307,10 +314,12 @@ class OfflineContentCache @Inject constructor(
 
             // 先在 filesDir 之外准备完整副本，任何一个资源失败都不会留下半套文件。
             restoreFiles.forEach { file ->
+                ensureActive()
                 file.prepared.parentFile?.mkdirs()
                 file.source.copyTo(file.prepared, overwrite = true)
             }
             restoreFiles.forEach { file ->
+                ensureActive()
                 if (file.destination.exists() && !file.destination.isFile) {
                     throw IllegalStateException("资源目标不是文件：${file.relativePath}")
                 }
@@ -326,7 +335,9 @@ class OfflineContentCache @Inject constructor(
                 )
                 file.prepared.copyTo(file.destination, overwrite = true)
             }
-            commit()
+            ensureActive()
+            // 数据库提交开始后不再响应取消，避免数据库已提交却回滚资源文件。
+            withContext(NonCancellable) { commit() }
         } catch (throwable: Throwable) {
             committedFiles.asReversed().forEach { file ->
                 runCatching {
@@ -346,27 +357,27 @@ class OfflineContentCache @Inject constructor(
     fun rewriteImportedChapterContent(
         content: JsonObject,
         resourceUriMap: Map<String, String> = emptyMap()
-    ): JsonObject {
+    ): JsonObject = mapChapterImageUris(content) { uri ->
+        rewriteImportedUri(Uri.parse(uri), resourceUriMap).toString()
+    }
+
+    internal fun mapChapterImageUris(content: JsonObject, transform: (String) -> String): JsonObject {
         val components = content["components"] as? JsonArray ?: return content
-        val rewritten = buildJsonArray {
-            components.forEach { component ->
-                val componentObject = component as? JsonObject
-                if (componentObject == null || !componentObject.isImageComponent()) {
-                    add(component)
-                    return@forEach
-                }
-                val data = componentObject["data"] as? JsonObject
-                val oldUri = (data?.get("uri") as? JsonPrimitive)?.content?.let(Uri::parse)
-                if (data == null || oldUri == null) {
-                    add(component)
-                    return@forEach
-                }
-                val newUri = rewriteImportedUri(oldUri, resourceUriMap)
-                val newData = JsonObject(data + ("uri" to JsonPrimitive(newUri.toString())))
-                add(JsonObject(componentObject + ("data" to newData)))
+        val rewritten = components.map { component ->
+            val image = (component as? JsonObject)?.takeIf { it.isImageComponent() }
+                ?: return@map component
+            val data = image["data"] as? JsonObject ?: return@map image
+            val oldUri = (data["uri"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                ?: return@map image
+            val newUri = transform(oldUri)
+            if (newUri == oldUri) image else {
+                val newData = JsonObject(data + ("uri" to JsonPrimitive(newUri)))
+                JsonObject(image + ("data" to newData))
             }
         }
-        return JsonObject(content + ("components" to rewritten))
+        return if (rewritten == components) content else {
+            JsonObject(content + ("components" to JsonArray(rewritten)))
+        }
     }
 
     private fun JsonObject.isImageComponent(): Boolean {
@@ -435,14 +446,7 @@ class OfflineContentCache @Inject constructor(
         if (!directory.isDirectory) 0L
         else directory.walkTopDown().filter(File::isFile).sumOf { it.length() }
 
-    private fun isAllowedResourcePath(path: String): Boolean {
-        if (path.isBlank() || path.startsWith('/') || path.contains('\\') ||
-            path.split('/').any { it == ".." }
-        ) {
-            return false
-        }
-        return path.startsWith("$ROOT_DIRECTORY/") || path in USER_RESOURCE_NAMES
-    }
+    private fun isAllowedResourcePath(path: String): Boolean = LocalDataArchive.isSafeTargetPath(path)
 
     private fun sha256(value: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
