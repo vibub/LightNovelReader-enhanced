@@ -223,10 +223,17 @@ internal class LinovelibFilterPageCache(
     private val mutex = Mutex()
     private val invalidationLock = Any()
     private var cachedMetadata: CachedPage? = null
+    private var metadataInvalidated = false
     private val cachedPages = mutableMapOf<String, CachedPage>()
     private val invalidatedResultKeys = mutableSetOf<LinovelibFilterUrl>()
 
     suspend fun getMetadata(): LinovelibFilterPage = mutex.withLock {
+        synchronized(invalidationLock) {
+            if (metadataInvalidated) {
+                cachedMetadata = null
+                metadataInvalidated = false
+            }
+        }
         val now = currentTimeMillis()
         cachedMetadata
             ?.takeIf { now < it.expiresAtMillis }
@@ -275,6 +282,12 @@ internal class LinovelibFilterPageCache(
         }
     }
 
+    fun invalidateMetadata() {
+        synchronized(invalidationLock) {
+            metadataInvalidated = true
+        }
+    }
+
     private suspend fun loadPage(url: String): LinovelibFilterPage =
         LinovelibFilterPageParser.parse(loadDocument(url), url)
 
@@ -294,8 +307,17 @@ internal class LinovelibFilterPageDataSource(
     override val filtersFlow: StateFlow<List<Filter<*>>> = mutableFilters
     override val filters: List<Filter<*>> get() = filtersFlow.value
 
+    // 选项键在元数据刷新前后保持同一实例；未修改的选择跟随入口出版社的最新编号。
+    internal data class Selection(val url: LinovelibFilterUrl? = null)
+
+    internal val urlKey = OptionKey("linovelib_filter_url", Selection()) { selection ->
+        selection.copy(url = selection.url?.let { it.copy(parameters = it.parameters.toList()) })
+    }
+
+    internal data class FilterOptions(val initialUrl: LinovelibFilterUrl, val groups: List<LinovelibFilterGroup>)
+
     @Volatile
-    private var urlKey: OptionKey<LinovelibFilterUrl>? = null
+    private var filterOptions: FilterOptions? = null
 
     override suspend fun loadPage(
         cursor: String?,
@@ -317,30 +339,36 @@ internal class LinovelibFilterPageDataSource(
     }
 
     internal suspend fun loadFilteredPage(number: Int, filters: OptionValues): LinovelibFilterPage {
-        val key = initializeOptions()
-        return pageCache.getPage(filters[key].withPage(number))
+        // 首页重新检查元数据缓存；追加页沿用当前筛选快照，不在分页中途更换选项。
+        val options = if (number == 1) loadFilterOptions() else filterOptions ?: loadFilterOptions()
+        val url = filters[urlKey].url ?: options.initialUrl
+        return pageCache.getPage(url.withPage(number))
     }
 
     override fun invalidateResultCache(filters: OptionValues) {
-        urlKey?.let { pageCache.invalidateResultCache(filters[it]) }
+        pageCache.invalidateMetadata()
+        (filters[urlKey].url ?: filterOptions?.initialUrl)?.let(pageCache::invalidateResultCache)
     }
 
-    internal suspend fun initializeOptions(): OptionKey<LinovelibFilterUrl> = initializationMutex.withLock {
-        urlKey?.let { return@withLock it }
+    internal suspend fun loadFilterOptions(): FilterOptions = initializationMutex.withLock {
         val groups = pageCache.getMetadata().filters.distinctBy(LinovelibFilterGroup::key)
         currentCoroutineContext().ensureActive()
+        filterOptions?.takeIf { it.groups == groups }?.let { return@withLock it }
         val publishingHouseGroup = groups.firstOrNull {
             it.key == LinovelibFilterKey.Parameter(LinovelibFilterUrl.PUBLISHING_HOUSE_PARAMETER_INDEX)
         } ?: error("Linovelib 筛选页没有出版社选项")
         val initialOption = publishingHouseGroup.options.firstOrNull {
             it.title.normalizeFilterName() == initialPublishingHouse.normalizeFilterName()
-        } ?: error("筛选页中未找到出版社：$initialPublishingHouse")
-        val initialUrl = LinovelibFilterUrl.Default.withOption(publishingHouseGroup.key, initialOption.url)
+        }
+        val initialUrl = initialOption?.let { LinovelibFilterUrl.Default.withOption(publishingHouseGroup.key, it.url) }
+            ?: LinovelibFilterUrl.Default
         // 地区、出版社和类型共用一份快照，联动变化只触发一次重载。
-        OptionKey("linovelib_filter_url", initialUrl) { it.copy(parameters = it.parameters.toList()) }.also { key ->
-            urlKey = key
-            mutableFilters.value = listOf(DataSourceFilter(key) { url, onChange ->
-                LinovelibFilterRow(groups, url, onChange)
+        FilterOptions(initialUrl, groups).also { options ->
+            filterOptions = options
+            mutableFilters.value = listOf(DataSourceFilter(urlKey) { selection, onChange ->
+                LinovelibFilterRow(groups, selection.url ?: initialUrl) { url ->
+                    onChange(Selection(url.takeUnless { it == initialUrl }))
+                }
             })
         }
     }

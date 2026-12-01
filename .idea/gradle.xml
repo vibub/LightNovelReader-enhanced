@@ -16,6 +16,8 @@
             <option value="$PROJECT_DIR$/compiler" />
             <option value="$PROJECT_DIR$/epub" />
             <option value="$PROJECT_DIR$/ktor-browser" />
+            <option value="$PROJECT_DIR$/legacy-plugin-api4" />
+            <option value="$PROJECT_DIR$/legacy-plugin-api4-contract" />
             <option value="$PROJECT_DIR$/plugin" />
             <option value="$PROJECT_DIR$/plugin/js" />
             <option value="$PROJECT_DIR$/proxy" />

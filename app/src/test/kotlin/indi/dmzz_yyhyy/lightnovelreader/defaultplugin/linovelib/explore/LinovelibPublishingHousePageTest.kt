@@ -116,12 +116,12 @@ class LinovelibPublishingHousePageTest {
         val dataSource = LinovelibFilterPageDataSource("电击文库", cache)
 
         val result = dataSource.loadFilteredPage(1, OptionValues.Empty)
-        val key = dataSource.initializeOptions()
+        val initialUrl = dataSource.loadFilterOptions().initialUrl
 
         assertEquals(listOf("7101"), result.bookIds)
-        assertEquals(key, dataSource.filters.single().key)
-        assertEquals("1", key.defaultValue.parameters[LinovelibFilterUrl.PUBLISHING_HOUSE_PARAMETER_INDEX])
-        assertEquals("1", key.defaultValue.parameters[LinovelibFilterUrl.REGION_PARAMETER_INDEX])
+        assertEquals(dataSource.urlKey, dataSource.filters.single().key)
+        assertEquals("1", initialUrl.parameters[LinovelibFilterUrl.PUBLISHING_HOUSE_PARAMETER_INDEX])
+        assertEquals("1", initialUrl.parameters[LinovelibFilterUrl.REGION_PARAMETER_INDEX])
         assertTrue(
             requestedUrls.contains(
                 "${LinovelibConstants.FILTER_BASE_URL}/wenku/lastupdate_0_0_0_1_1_0_0_1_0.html"
@@ -137,12 +137,12 @@ class LinovelibPublishingHousePageTest {
             if (url == metadataUrl) filterDocument else resultDocument(url, listOf("7101"))
         })
         val dataSource = LinovelibFilterPageDataSource("电击文库", cache)
-        val key = dataSource.initializeOptions()
+        val initialUrl = dataSource.loadFilterOptions().initialUrl
         val houseKey = LinovelibFilterKey.Parameter(LinovelibFilterUrl.PUBLISHING_HOUSE_PARAMETER_INDEX)
         val group = cache.getMetadata().filters.single { it.key == houseKey }
         val all = group.options.single { it.title == "所有文库" }
-        val reset = key.defaultValue.withOption(houseKey, all.url)
-        dataSource.loadFilteredPage(1, OptionValues.Empty.with(key, reset))
+        val reset = initialUrl.withOption(houseKey, all.url)
+        dataSource.loadFilteredPage(1, OptionValues.Empty.with(dataSource.urlKey, LinovelibFilterPageDataSource.Selection(reset)))
 
         assertEquals(defaultUrl, requestedUrls.last())
         assertEquals("0", reset.parameters[LinovelibFilterUrl.REGION_PARAMETER_INDEX])
@@ -158,11 +158,11 @@ class LinovelibPublishingHousePageTest {
             if (url == metadataUrl) filterDocument else resultDocument(url, listOf("7101"))
         })
         val dataSource = LinovelibFilterPageDataSource("电击文库", cache)
-        val key = dataSource.initializeOptions()
+        val initialUrl = dataSource.loadFilterOptions().initialUrl
         val regionKey = LinovelibFilterKey.Parameter(LinovelibFilterUrl.REGION_PARAMETER_INDEX)
         val otherRegion = cache.getMetadata().filters.single { it.key == regionKey }
             .options.single { it.title == "华文轻小说" }
-        val url = key.defaultValue.withOption(regionKey, otherRegion.url)
+        val url = initialUrl.withOption(regionKey, otherRegion.url)
 
         assertEquals("0", url.parameters[LinovelibFilterUrl.PUBLISHING_HOUSE_PARAMETER_INDEX])
         assertEquals("0", url.parameters[LinovelibFilterUrl.TYPE_PARAMETER_INDEX])
@@ -176,7 +176,7 @@ class LinovelibPublishingHousePageTest {
             if (url == metadataUrl) filterDocument else resultDocument(url, listOf("7101"))
         })
         val dataSource = LinovelibFilterPageDataSource("电击文库", cache)
-        val key = dataSource.initializeOptions()
+        val initialUrl = dataSource.loadFilterOptions().initialUrl
         val group = cache.getMetadata().filters.single { it.maxSelections > 1 }
         val choices = group.options.associate { it.title to it.url.valueFor(group.key) }
         val selected = normalizeMultiChoiceSelection(
@@ -187,8 +187,8 @@ class LinovelibPublishingHousePageTest {
         )
 
         assertEquals(listOf("64", "48", "63", "27"), selected.toList())
-        val url = key.defaultValue.withValue(group.key, selected.joinToString("-"))
-        dataSource.loadFilteredPage(1, OptionValues.Empty.with(key, url))
+        val url = initialUrl.withValue(group.key, selected.joinToString("-"))
+        dataSource.loadFilteredPage(1, OptionValues.Empty.with(dataSource.urlKey, LinovelibFilterPageDataSource.Selection(url)))
 
         assertEquals(
             "${LinovelibConstants.FILTER_BASE_URL}/wenku/lastupdate_64-48-63-27_0_0_1_1_0_0_1_0.html",
@@ -238,10 +238,13 @@ class LinovelibPublishingHousePageTest {
     fun metadataAndResultsAreCachedForTenMinutes() = runBlocking {
         var now = 0L
         var loads = 0
+        var regionTitle = "初始地区"
         val cache = LinovelibFilterPageCache(
             loadDocument = { url ->
                 loads++
-                if (url == metadataUrl) filterDocument else resultDocument(url, listOf("7301"))
+                if (url == metadataUrl) filterDocument.clone().apply {
+                    checkNotNull(selectFirst(".jsTag[data-filter-type=rgroupid][data-filter-value=1]")).text(regionTitle)
+                } else resultDocument(url, listOf("7301"))
             },
             currentTimeMillis = { now }
         )
@@ -253,16 +256,29 @@ class LinovelibPublishingHousePageTest {
             relatedRegion = "1"
         )
 
-        cache.getMetadata()
-        cache.getMetadata()
-        cache.getPage(selectedUrl)
-        cache.getPage(selectedUrl)
+        val dataSource = LinovelibFilterPageDataSource("电击文库", cache)
+        val selected = OptionValues.Empty.with(dataSource.urlKey, LinovelibFilterPageDataSource.Selection(selectedUrl))
+        dataSource.loadFilteredPage(1, selected)
+        val initialDefinitions = dataSource.filters
+        dataSource.loadFilteredPage(1, selected)
         assertEquals(2, loads)
+        assertEquals(initialDefinitions, dataSource.filters)
 
         now += LinovelibFilterPageCache.DEFAULT_CACHE_DURATION_MILLIS + 1
-        cache.getMetadata()
-        cache.getPage(selectedUrl)
+        regionTitle = "过期重开后的地区"
+        dataSource.loadFilteredPage(1, selected)
         assertEquals(4, loads)
+        val renewedDefinitions = dataSource.filters
+        assertFalse(initialDefinitions == renewedDefinitions)
+        assertTrue(dataSource.loadFilterOptions().groups.any { group -> group.options.any { it.title == regionTitle } })
+
+        regionTitle = "下拉刷新后的地区"
+        dataSource.invalidateResultCache(selected)
+        dataSource.loadFilteredPage(1, selected)
+        assertEquals(6, loads)
+        assertFalse(renewedDefinitions == dataSource.filters)
+        assertTrue(dataSource.loadFilterOptions().groups.any { group -> group.options.any { it.title == regionTitle } })
+        assertEquals(dataSource.urlKey, dataSource.filters.single().key)
     }
 
     @Test

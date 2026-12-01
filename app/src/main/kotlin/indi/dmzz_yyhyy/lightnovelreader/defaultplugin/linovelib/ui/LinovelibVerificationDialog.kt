@@ -1,5 +1,6 @@
 package indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.ui
 
+import androidx.annotation.StringRes
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -10,12 +11,13 @@ import indi.dmzz_yyhyy.lightnovelreader.R
 @Composable
 internal fun LinovelibVerificationDialog(
     onConfirm: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    @StringRes messageRes: Int = R.string.linovelib_verification_message
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.linovelib_verification_title)) },
-        text = { Text(stringResource(R.string.linovelib_verification_message)) },
+        text = { Text(stringResource(messageRes)) },
         confirmButton = {
             TextButton(onClick = onConfirm) {
                 Text(stringResource(R.string.linovelib_verification_confirm))

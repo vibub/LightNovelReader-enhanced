@@ -667,7 +667,8 @@
     <string name="linovelib_web_search_title">Linovelib 網頁搜尋</string>
     <string name="linovelib_search_loading">正在載入搜尋結果…</string>
     <string name="linovelib_search_open_web">開啟網頁搜尋</string>
-    <string name="linovelib_search_verification_hint">如需站點驗證，請在下方完成。辨識到目前關鍵字的結果後會自動返回原生列表，也可直接在網頁中搜尋和瀏覽。</string>
+    <string name="linovelib_search_verification_message">網站要求輸入驗證碼才能搜尋。要開啟目前的網頁輸入驗證碼嗎？</string>
+    <string name="linovelib_search_verification_hint">請在下方輸入驗證碼。載入本次搜尋結果後，應用程式會自動返回結果清單。</string>
     <string name="linovelib_verification_title">需要完成網站驗證</string>
     <string name="linovelib_verification_message">網站要求進行 Cloudflare 等安全驗證。是否顯示目前網頁進行驗證？驗證通過後，將嘗試繼續本次載入。</string>
     <string name="linovelib_verification_confirm">前往驗證</string>

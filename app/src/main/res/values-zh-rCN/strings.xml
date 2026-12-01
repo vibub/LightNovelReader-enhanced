@@ -757,7 +757,8 @@
     <string name="linovelib_web_search_title">Linovelib 网页搜索</string>
     <string name="linovelib_search_loading">正在加载搜索结果…</string>
     <string name="linovelib_search_open_web">打开网页搜索</string>
-    <string name="linovelib_search_verification_hint">如需站点验证，请在下方完成。识别到当前关键词的结果后会自动返回原生列表，也可直接在网页中搜索和浏览。</string>
+    <string name="linovelib_search_verification_message">网站要求输入验证码才能搜索。是否打开当前网页输入验证码？</string>
+    <string name="linovelib_search_verification_hint">请在下方输入验证码。加载到本次搜索结果后，应用会自动返回结果列表。</string>
     <string name="linovelib_verification_title">需要完成网站验证</string>
     <string name="linovelib_verification_message">网站要求进行 Cloudflare 等安全验证。是否显示当前网页进行验证？验证通过后，将尝试继续本次加载。</string>
     <string name="linovelib_verification_confirm">前往验证</string>

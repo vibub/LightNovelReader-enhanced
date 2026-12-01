@@ -657,7 +657,8 @@
     <string name="linovelib_web_search_title">Веб-поиск Linovelib</string>
     <string name="linovelib_search_loading">Загрузка результатов поиска…</string>
     <string name="linovelib_search_open_web">Открыть веб-поиск</string>
-    <string name="linovelib_search_verification_hint">Если сайт запросит проверку, пройдите её ниже. Когда результаты для вашего запроса будут распознаны, приложение вернётся к списку. Вы также можете искать и просматривать книги здесь.</string>
+    <string name="linovelib_search_verification_message">Для поиска сайт просит ввести код с картинки. Открыть текущую страницу, чтобы ввести его?</string>
+    <string name="linovelib_search_verification_hint">Введите код с картинки ниже. Когда результаты поиска загрузятся, приложение вернётся к списку.</string>
     <string name="linovelib_verification_title">Требуется проверка сайта</string>
     <string name="linovelib_verification_message">Сайт требует проверки Cloudflare или другой проверки безопасности. Показать текущую страницу для её прохождения? После успешной проверки приложение попробует продолжить загрузку.</string>
     <string name="linovelib_verification_confirm">Пройти проверку</string>

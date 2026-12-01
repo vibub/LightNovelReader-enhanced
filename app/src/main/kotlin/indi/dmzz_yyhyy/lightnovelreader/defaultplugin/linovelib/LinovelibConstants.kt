@@ -7,8 +7,8 @@ import java.net.URLEncoder
 object LinovelibConstants {
     /** 桌面端 URL，用于后台详情、目录、章节、探索首页与原生搜索。 */
     const val BASE_URL = "https://www.linovelib.com"
-    /** 移动端 URL，用于 WebView 浏览、登录、搜索、书架 */
-    const val MOBILE_BASE_URL = "https://m.bilinovel.com"
+    /** 移动端 URL，用于 WebView 浏览、登录与书架。 */
+    const val MOBILE_BASE_URL = "https://www.bilinovel.com"
     /** 移动网页入口站点，用于网页搜索与原生筛选。 */
     const val FILTER_BASE_URL = "https://www.bilinovel.net"
     const val SOURCE_NAME = "Linovelib"

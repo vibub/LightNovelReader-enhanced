@@ -2,6 +2,7 @@ package indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.ui
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
@@ -28,8 +29,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -59,7 +62,7 @@ import kotlin.time.Duration.Companion.seconds
 
 /** 只为当前用户操作挂载网页；搜索结果交回分页列表，不在后台保留加载器。 */
 @OptIn(ExperimentalMaterial3Api::class)
-@SuppressLint("SetJavaScriptEnabled")
+@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
 internal fun LinovelibSearchLoader(
     request: LinovelibWebSearchRequest,
@@ -73,6 +76,9 @@ internal fun LinovelibSearchLoader(
     var formSubmitted by remember { mutableStateOf(false) }
     var finished by remember { mutableStateOf(false) }
     var rendererGone by remember { mutableStateOf(false) }
+    var verification by remember { mutableStateOf(SearchVerification.None) }
+    var pageHttpError by remember { mutableStateOf<SearchHttpError?>(null) }
+    val showBrowser = verification == SearchVerification.InBrowser
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val resources by rememberUpdatedState(LocalResources.current)
     val currentOnPageReady by rememberUpdatedState(onPageReady)
@@ -97,7 +103,24 @@ internal fun LinovelibSearchLoader(
         return true
     }
 
-    fun cancel() = fail(resources.getString(cancelledMessage))
+    fun reportHttpError(error: SearchHttpError) {
+        val code = error.code
+        val limited = code == 429
+        if (limited || code == 403 || code == 503) {
+            val waitMillis = LinovelibJsoup.parseRetryAfterMillis(error.retryAfter)
+            val defaultWait = LinovelibRateLimiter.DEFAULT_RATE_LIMIT_COOLDOWN_MILLIS
+            val pause = if (limited) waitMillis ?: defaultWait else maxOf(waitMillis ?: 0, defaultWait)
+            LinovelibRateLimiter.coolDown("Web search HTTP $code", pause, blocked = !limited)
+            val message = if (limited) R.string.linovelib_request_rate_limited_wait
+                else R.string.linovelib_request_blocked_wait
+            if (stopForCooldown(message)) return
+        }
+        fail(resources.getString(R.string.linovelib_search_load_error, code))
+    }
+
+    fun cancel() = fail(resources.getString(
+        if (verification == SearchVerification.None) cancelledMessage else R.string.linovelib_verification_cancelled
+    ))
 
     DisposableEffect(Unit) {
         onDispose { cancel() }
@@ -109,8 +132,10 @@ internal fun LinovelibSearchLoader(
             if (!rendererGone && view === webView) view?.onPause()
         }
     }
-    LaunchedEffect(webView, lifecycle) {
+    LaunchedEffect(webView, lifecycle, verification) {
         val view = webView ?: return@LaunchedEffect
+        if (verification == SearchVerification.AwaitingConfirmation) return@LaunchedEffect
+        val verifying = verification == SearchVerification.InBrowser
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             if (finished || view !== webView) return@repeatOnLifecycle
             if (!navigationIssued) {
@@ -118,18 +143,29 @@ internal fun LinovelibSearchLoader(
                 navigationIssued = true
                 view.loadUrl(initialUrl)
             }
-            val completed = withTimeoutOrNull(45.seconds) {
+            val completed = withTimeoutOrNull(if (verifying) 120.seconds else 45.seconds) {
                 var lastSnapshot: String? = null
                 while (!finished) {
                     val url = finishedUrl
                     if (url != null && url == view.url && LinovelibConstants.isDesktopPageUrl(url)) {
                         val raw = view.evaluateSearchScript(SEARCH_PAGE_SNAPSHOT_SCRIPT)
                         if (finished) break
-                        if (raw != null && raw != lastSnapshot && url == finishedUrl && url == view.url) {
+                        if (raw != null && (raw != lastSnapshot || pageHttpError?.url == url) &&
+                            url == finishedUrl && url == view.url
+                        ) {
                             lastSnapshot = raw
                             val snapshot = runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull()
                             if (snapshot != null && snapshot["url"]?.jsonPrimitive?.contentOrNull == url) {
+                                val httpError = pageHttpError?.takeIf { it.url == url }
                                 when {
+                                    snapshot["searchCaptcha"]?.jsonPrimitive?.booleanOrNull == true -> {
+                                        pageHttpError = null
+                                        if (!verifying) {
+                                            verification = SearchVerification.AwaitingConfirmation
+                                            break
+                                        }
+                                    }
+                                    httpError != null -> reportHttpError(httpError)
                                     snapshot["blocked"]?.jsonPrimitive?.booleanOrNull == true -> {
                                         LinovelibRateLimiter.coolDown("Web search verification required", 60_000, blocked = true)
                                         fail(resources.getString(R.string.linovelib_request_blocked))
@@ -150,6 +186,8 @@ internal fun LinovelibSearchLoader(
                                             currentOnBookDetected(request.id, LinovelibConstants.bookIdentifier(id))
                                         }
                                     }
+                                    !verifying && !LinovelibConstants.isDesktopSearchPageUrl(url) && !isHomeUrl(url) ->
+                                        fail(resources.getString(R.string.linovelib_request_redirect_error))
                                     else -> {
                                         val html = snapshot["html"]?.jsonPrimitive?.contentOrNull
                                         if (html != null && currentOnPageReady(request.id, url, html)) finished = true
@@ -162,7 +200,13 @@ internal fun LinovelibSearchLoader(
                 }
                 true
             }
-            if (completed == null) fail(resources.getString(R.string.linovelib_search_load_failed))
+            if (completed == null) {
+                val httpError = pageHttpError?.takeIf { it.url == view.url }
+                if (httpError != null) reportHttpError(httpError)
+                else fail(resources.getString(
+                    if (verifying) R.string.linovelib_verification_timeout else R.string.linovelib_search_load_failed
+                ))
+            }
         }
     }
 
@@ -171,15 +215,29 @@ internal fun LinovelibSearchLoader(
             modifier = Modifier.fillMaxSize(),
             topBar = {
                 TopAppBar(
-                    title = { Text(stringResource(R.string.linovelib_search_loading)) },
+                    title = {
+                        val titleRes = when (verification) {
+                            SearchVerification.None -> R.string.linovelib_search_loading
+                            SearchVerification.AwaitingConfirmation -> R.string.linovelib_verification_title
+                            SearchVerification.InBrowser -> R.string.linovelib_web_search_title
+                        }
+                        Text(stringResource(titleRes))
+                    },
                     navigationIcon = { LinovelibWebCloseButton(::cancel) }
                 )
             }
         ) { padding ->
             Column(Modifier.fillMaxSize().padding(padding)) {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (verification == SearchVerification.None) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (showBrowser) {
+                    Text(
+                        text = stringResource(R.string.linovelib_search_verification_hint),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
+                }
                 AndroidView(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                        .graphicsLayer { alpha = if (showBrowser) 1f else 0f },
                     factory = { context ->
                         FrameLayout(context).apply {
                             val browser = WebView(context).apply {
@@ -190,28 +248,36 @@ internal fun LinovelibSearchLoader(
                                 settings.userAgentString = UserAgentGenerator.generateDesktop(settings.userAgentString)
                                 settings.loadWithOverviewMode = true
                                 settings.useWideViewPort = true
+                                setOnTouchListener { _, _ -> verification != SearchVerification.InBrowser }
                                 webViewClient = object : WebViewClient() {
-                                    private fun isAllowed(url: String): Boolean = LinovelibConstants.isDesktopPageUrl(url) && (
-                                        LinovelibConstants.isDesktopSearchPageUrl(url) ||
-                                            (request.page == 1 && if (formSubmitted) isBookDetailUrl(url) else isHomeUrl(url))
-                                        )
+                                    private fun isAllowed(url: String, allowSearchRedirect: Boolean): Boolean =
+                                        LinovelibConstants.isDesktopPageUrl(url) && (
+                                            LinovelibConstants.isDesktopSearchPageUrl(url) ||
+                                                verification == SearchVerification.InBrowser ||
+                                                (allowSearchRedirect && (formSubmitted || request.page > 1)) ||
+                                                (request.page == 1 && if (formSubmitted) isBookDetailUrl(url) else isHomeUrl(url))
+                                            )
 
                                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                                         if (!request.isForMainFrame) return false
-                                        // 这个宿主只负责本次原生查询；自由浏览走独立网页搜索入口。
-                                        if (finished || request.hasGesture()) return true
-                                        if (isAllowed(request.url.toString())) return false
+                                        // 手动验证只允许当前搜索站点，提交后仍校验关键词和页码。
+                                        if (finished || (request.hasGesture() && verification != SearchVerification.InBrowser)) return true
+                                        if (isAllowed(request.url.toString(), allowSearchRedirect = request.isRedirect)) return false
                                         fail(resources.getString(R.string.linovelib_request_redirect_error))
                                         return true
                                     }
 
                                     override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                                         finishedUrl = null
-                                        if (!isAllowed(url)) fail(resources.getString(R.string.linovelib_request_redirect_error))
+                                        pageHttpError = null
+                                        // POST 不会触发 shouldOverrideUrlLoading，仍在这里检查主框架来源。
+                                        if (!isAllowed(url, allowSearchRedirect = true)) {
+                                            fail(resources.getString(R.string.linovelib_request_redirect_error))
+                                        }
                                     }
 
                                     override fun onPageFinished(view: WebView, url: String) {
-                                        if (!finished && isAllowed(url) && view.url == url) finishedUrl = url
+                                        if (!finished && LinovelibConstants.isDesktopPageUrl(url) && view.url == url) finishedUrl = url
                                     }
 
                                     override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -221,21 +287,14 @@ internal fun LinovelibSearchLoader(
                                     override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
                                         if (finished || !request.isForMainFrame) return
                                         val code = response.statusCode
-                                        val limited = code == 429
-                                        val shouldPause = limited || code == 403 || code == 503
-                                        if (shouldPause) {
-                                            val retryAfter = response.responseHeaders?.entries
+                                        val error = SearchHttpError(
+                                            request.url.toString(), code,
+                                            response.responseHeaders?.entries
                                                 ?.firstOrNull { it.key.equals("Retry-After", ignoreCase = true) }?.value
-                                            val waitMillis = LinovelibJsoup.parseRetryAfterMillis(retryAfter)
-                                            val defaultWait = LinovelibRateLimiter.DEFAULT_RATE_LIMIT_COOLDOWN_MILLIS
-                                            val pause = if (limited) waitMillis ?: defaultWait else maxOf(waitMillis ?: 0, defaultWait)
-                                            LinovelibRateLimiter.coolDown("Web search HTTP $code", pause, blocked = !limited)
-                                        }
-                                        val waitMessage = if (limited) R.string.linovelib_request_rate_limited_wait
-                                            else R.string.linovelib_request_blocked_wait
-                                        if (!shouldPause || !stopForCooldown(waitMessage)) {
-                                            fail(resources.getString(R.string.linovelib_search_load_error, code))
-                                        }
+                                        )
+                                        // 验证表单可能随 403/503 返回；先看页面，429 仍立即按限流处理。
+                                        if (code == 403 || code == 503) pageHttpError = error
+                                        else reportHttpError(error)
                                     }
 
                                     override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
@@ -249,6 +308,14 @@ internal fun LinovelibSearchLoader(
                             webView = browser
                         }
                     },
+                    update = { container ->
+                        val browser = container.getChildAt(0) as WebView
+                        browser.isFocusable = showBrowser
+                        browser.isFocusableInTouchMode = showBrowser
+                        browser.importantForAccessibility = if (showBrowser) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                            else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                        if (!showBrowser) browser.clearFocus()
+                    },
                     onRelease = { container ->
                         val browser = container.getChildAt(0) as WebView
                         webView = null
@@ -260,7 +327,18 @@ internal fun LinovelibSearchLoader(
             }
         }
     }
+    if (!finished && verification == SearchVerification.AwaitingConfirmation) {
+        LinovelibVerificationDialog(
+            onConfirm = { verification = SearchVerification.InBrowser },
+            onDismiss = ::cancel,
+            messageRes = R.string.linovelib_search_verification_message
+        )
+    }
 }
+
+private enum class SearchVerification { None, AwaitingConfirmation, InBrowser }
+
+private data class SearchHttpError(val url: String, val code: Int, val retryAfter: String?)
 
 private fun isHomeUrl(url: String): Boolean = URI(url).run { rawPath in listOf("", "/") && rawQuery == null }
 
@@ -293,6 +371,19 @@ private val SEARCH_PAGE_SNAPSHOT_SCRIPT = $$"""
 (function() {
     if (!document.body || document.readyState !== 'complete' ||
         location.origin !== $${Json.encodeToString(LinovelibConstants.BASE_URL)}) return null;
+    // 在清理结果页表单之前识别可操作的搜索验证界面，不读取输入值。
+    var text = document.body.innerText || '';
+    function visible(node) {
+        var rect = node.getBoundingClientRect();
+        var style = getComputedStyle(node);
+        return rect.width > 0 && rect.height > 0 && style.visibility === 'visible';
+    }
+    var searchCaptcha = /搜索验证|搜尋驗證|搜索驗證/.test(document.title + '\n' + text) && /验证码|驗證碼/.test(text) &&
+        Array.prototype.some.call(document.querySelectorAll('input:not([type]), input[type=text], input[type=number], input[type=tel]'), visible) &&
+        Array.prototype.some.call(document.querySelectorAll('button, input[type=submit], input[type=button], [role=button]'), function(node) {
+            return visible(node) && /(?:验证|驗證)\s*(?:并|並)\s*(?:搜索|搜尋)/.test(node.innerText || node.value || '');
+        });
+    if (searchCaptcha) return {url: location.href, searchCaptcha: true};
     var blocked = !!document.querySelector('#challenge-running, #challenge-stage, #challenge-form, .cf-turnstile') ||
         /Just a moment|Attention Required|安全验证|安全驗證/i.test(document.title) ||
         (typeof window._cf_chl_opt === 'object' && !document.querySelector('.search-tips'));
@@ -302,7 +393,8 @@ private val SEARCH_PAGE_SNAPSHOT_SCRIPT = $$"""
     if (location.pathname === '/') {
         return {url: location.href, home: !!document.querySelector('form[name="t_frmsearch"] input[name="searchkey"]')};
     }
-    if (!/^\/S6(?:\/(?:[^/]+_\d+\.html)?)?$/.test(location.pathname)) return {url: location.href};
+    if (!/^\/S6(?:\/(?:[^/]+_\d+\.html)?)?$/.test(location.pathname) &&
+        !/^\/search\/[^/]+_\d+\.html$/.test(location.pathname)) return {url: location.href};
     var page = document.documentElement.cloneNode(true);
     page.querySelectorAll('script, style, form, input, textarea, button, iframe, header, footer').forEach(function(node) {
         node.remove();

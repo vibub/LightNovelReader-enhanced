@@ -149,7 +149,7 @@ class LinovelibSearchProvider(
                 val page = pages.single().second.toIntOrNull()?.takeIf { it > 0 } ?: return null
                 return keyword to page
             }
-            val match = Regex("/S6/(.+)_(\\d+)\\.html").matchEntire(uri.rawPath) ?: return null
+            val match = Regex("/(?:S6|search)/([^/]+)_(\\d+)\\.html").matchEntire(uri.rawPath) ?: return null
             val keyword = URLDecoder.decode(match.groupValues[1].replace("+", "%2B"), Charsets.UTF_8.name())
             val page = match.groupValues[2].toIntOrNull()?.takeIf { it > 0 } ?: return null
             keyword to page

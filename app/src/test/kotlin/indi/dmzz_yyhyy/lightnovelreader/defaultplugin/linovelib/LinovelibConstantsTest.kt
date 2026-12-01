@@ -6,7 +6,10 @@ import org.junit.Test
 
 class LinovelibConstantsTest {
     @Test
-    fun extractBookIdFromMobileDetailUrl() {
+    fun mobileDetailUrlUsesCurrentHostAndRecognizesLegacyLinks() {
+        val currentUrl = LinovelibConstants.mobileDetailUrl("123")
+        assertEquals("https://www.bilinovel.com/novel/123.html", currentUrl)
+        assertEquals("123", LinovelibConstants.extractBookIdFromUrl(currentUrl))
         assertEquals(
             "123",
             LinovelibConstants.extractBookIdFromUrl("https://m.bilinovel.com/novel/123.html")
