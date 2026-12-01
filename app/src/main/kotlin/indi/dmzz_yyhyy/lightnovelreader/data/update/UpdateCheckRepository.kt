@@ -33,6 +33,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -51,8 +52,8 @@ class UpdateCheckRepository @Inject constructor(
 ) {
     private val coroutineScope = CoroutineScope(Dispatchers.IO)
     private var checkJob: Job? = null
-    var release: Release? = null
-        private set
+    private val _release = MutableStateFlow<Release?>(null)
+    val releaseFlow = _release.asStateFlow()
     private val mutableAvailable: MutableStateFlow<Boolean> = MutableStateFlow(false)
     val availableFlow: Flow<Boolean> = mutableAvailable
     private val _updatePhase = MutableStateFlow("未检查")
@@ -94,7 +95,7 @@ class UpdateCheckRepository @Inject constructor(
             // 增强版只从 GitHub 查询更新。
             val distributionPlatform = MenuOptions.UpdatePlatformOptions.GitHub
             Log.i("UpdateChecker", "Checking for updates from $distributionPlatform/$updateChannelKey")
-            release = null
+            _release.value = null
             mutableAvailable.emit(false)
             _updatePhase.update { "已请求更新，等待 $distributionPlatform 应答" }
             try {
@@ -105,7 +106,7 @@ class UpdateCheckRepository @Inject constructor(
                         parser.parser(_updatePhase)
                     }
                 }
-                release = checkedRelease
+                _release.value = checkedRelease
                 if (checkedRelease == null) {
                     Log.e("UpdateChecker", "failed to get valid release")
                     _updatePhase.emit("${formattedNow()} | 失败: 未获取到有效更新信息")
@@ -113,6 +114,7 @@ class UpdateCheckRepository @Inject constructor(
                     Log.i("UpdateChecker", "Updates available: ${checkedRelease.versionName}")
                     _updatePhase.emit("${formattedNow()} | 有可用更新: ${checkedRelease.versionName}")
                     mutableAvailable.emit(true)
+                    loadDetailedReleaseNotes(checkedRelease)
                 } else {
                     Log.i("UpdateChecker", "App is up to date (${checkedRelease.versionName})")
                     _updatePhase.emit("${formattedNow()} | 已是最新 (远程: ${checkedRelease.versionName})")
@@ -129,8 +131,29 @@ class UpdateCheckRepository @Inject constructor(
         }
     }
 
+    private suspend fun loadDetailedReleaseNotes(release: Release) {
+        val githubRelease = release as? GithubParser.GithubRelease ?: return
+        val loadNotes = githubRelease.loadDetailedReleaseNotes ?: return
+        val notes = try {
+            withTimeoutOrNull(6.seconds) {
+                runInterruptible(Dispatchers.IO) { loadNotes() }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("UpdateChecker", "Failed to load CI release notes", e)
+            null
+        }
+        if (notes != null) {
+            _release.compareAndSet(
+                githubRelease,
+                githubRelease.copy(releaseNotes = notes, loadDetailedReleaseNotes = null)
+            )
+        }
+    }
+
     fun downloadUpdate() {
-        val release = release
+        val release = _release.value
         if (release == null) {
             Log.e("UpdateChecker", "Didn't find the release because release is null!")
             return

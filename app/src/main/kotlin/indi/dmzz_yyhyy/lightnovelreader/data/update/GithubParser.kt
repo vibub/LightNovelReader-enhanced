@@ -24,10 +24,12 @@ object GithubParser {
     private const val WORKFLOW_FILE = "marge.yml"
     private const val NIGHTLY_HOST = "https://nightly.link"
     private const val CI_ARTIFACT_TIMEOUT_MILLIS = 4_000
+    private const val CI_NOTES_PAGE_TIMEOUT_MILLIS = 2_500
     private const val CI_RUN_LOOKBACK = 4
     private val versionCodeRegex = Regex("versionCode = ([0-9_]+)")
     private val versionNameRegex = Regex("versionName = (.*)")
     private val artifactNameRegex = Regex("""LightNovelReader-([^/\s]+)-([0-9]+)-release\.zip""")
+    private val ciCommitPathRegex = Regex("""(?:https://github\.com)?($REPOSITORY_PATH/commit/[0-9a-fA-F]{40})(?:[?#].*)?""")
     private val regex = Regex("([0-9]*\\.[0-9]*\\.[0-9]*\\.[0-9]*).*[^.]github.com\\n")
     private const val RAW_HOST = "https://github.com"
     private const val PROXY_HOST = "https://dgithub.xyz"
@@ -120,13 +122,14 @@ object GithubParser {
         return RAW_HOST
     }
 
-    class GithubRelease(
+    data class GithubRelease(
         override val version: Int,
         override val versionName: String,
         override val releaseNotes: String,
         override val downloadUrl: String,
         override val downloadUrls: List<String> = listOf(downloadUrl),
-        override val downloadFileProgress: ((File, File) -> Unit)? = null
+        override val downloadFileProgress: ((File, File) -> Unit)? = null,
+        internal val loadDetailedReleaseNotes: (() -> String?)? = null
     ) : Release
 
     private fun connectGithubPage(url: String) =
@@ -164,6 +167,16 @@ object GithubParser {
             val version = match.groupValues[2].toIntOrNull() ?: return@firstNotNullOfOrNull null
             CIArtifact(version, match.groupValues[1], downloadUrl)
         }
+    }
+
+    internal fun ciCommitBody(run: CIRun, loadPage: (String) -> Document): String? {
+        val commitPath = loadPage(run.path).select("""a[href*="$REPOSITORY_PATH/commit/"]""")
+            .firstNotNullOfOrNull { ciCommitPathRegex.matchEntire(it.attr("href"))?.groupValues?.get(1) }
+            ?: return null
+        val commitDocument = loadPage(commitPath)
+        val description = commitDocument.selectFirst(".extended-commit-description-container pre, pre.commit-desc")
+            ?: commitDocument.selectFirst(".extended-commit-description-container")
+        return description?.wholeText()?.trimIndent()?.trim()?.takeIf { it.isNotBlank() }
     }
 
     private fun progressReleasePage(url: String, updatePhase: MutableStateFlow<String>): Release? {
@@ -245,9 +258,9 @@ object GithubParser {
         private const val URL = "$REPOSITORY_PATH/actions/workflows/$WORKFLOW_FILE?query=branch%3A$DEFAULT_BRANCH+is%3Asuccess"
         override fun parser(updatePhase: MutableStateFlow<String>): Release? {
             System.setProperty("sun.net.http.allowRestrictedHeaders", "true")
-            host = updateHost()
+            val githubHost = updateHost()
             updatePhase.tryEmit("GitHub步骤: 获取最新成功的 CI 构建")
-            val document = connectGithubPage(host + URL).timeout(6_000).get()
+            val document = connectGithubPage(githubHost + URL).timeout(6_000).get()
             updatePhase.tryEmit("GitHub步骤: 获取apk下载链接")
             val (run, artifact) = findCIArtifact(document) { run ->
                 try {
@@ -286,23 +299,32 @@ object GithubParser {
                     throw e
                 }
             }
-            // 使用同一次运行的标题与链接，不让额外的日志请求阻塞更新发现。
-            val releaseNotes = buildString {
+            fun releaseNotes(body: String? = null): String = buildString {
                 appendLine("**注意! 这是一个由 GitHub Actions 构建出来的版本, 此版本未经过严格测试**")
                 if (run.title.isNotBlank()) {
                     appendLine()
                     appendLine(run.title)
                 }
+                if (body != null) {
+                    appendLine()
+                    appendLine(body)
+                }
                 appendLine()
                 append("[GitHub Actions]($RAW_HOST${run.path})")
             }
 
+            // 先返回可下载的构建，之后再补载同一次运行的提交正文。
             return GithubRelease(
                 version = artifact.version,
                 versionName = artifact.versionName,
-                releaseNotes = releaseNotes,
+                releaseNotes = releaseNotes(),
                 downloadUrl = artifact.downloadUrl,
-                downloadFileProgress = downloadFileProgress
+                downloadFileProgress = downloadFileProgress,
+                loadDetailedReleaseNotes = {
+                    ciCommitBody(run) { path ->
+                        connectGithubPage(githubHost + path).timeout(CI_NOTES_PAGE_TIMEOUT_MILLIS).get()
+                    }?.let(::releaseNotes)
+                }
             )
         }
     }

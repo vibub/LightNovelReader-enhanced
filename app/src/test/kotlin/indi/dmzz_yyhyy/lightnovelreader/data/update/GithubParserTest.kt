@@ -7,7 +7,7 @@ import org.junit.Test
 
 class GithubParserTest {
     @Test
-    fun missingArtifactFallsBackToEarlierRunWithMatchingTitle() {
+    fun missingArtifactFallsBackToEarlierRunWithMatchingTitleAndCommitBody() {
         val latest = "/vibub/LightNovelReader-enhanced/actions/runs/36703513649"
         val previous = "/vibub/LightNovelReader-enhanced/actions/runs/35198532565"
         val workflow = Jsoup.parse(
@@ -28,8 +28,31 @@ class GithubParserTest {
             )
         }
         assertEquals(listOf(latest, previous), visited)
-        assertEquals(GithubParser.CIRun(previous, "仍有产物的构建"), result?.first)
-        assertEquals(10303018, result?.second?.version)
+        val (selectedRun, artifact) = checkNotNull(result)
+        assertEquals(GithubParser.CIRun(previous, "仍有产物的构建"), selectedRun)
+        assertEquals(10303018, artifact.version)
+
+        val commitPath = "/vibub/LightNovelReader-enhanced/commit/ded081de679499ee005322463272c929444da03a"
+        val runPage = Jsoup.parse(
+            """<a href="https://github.com$commitPath?example=1">构建提交</a>"""
+        )
+        val commitPage = Jsoup.parse(
+            """
+            <div class="extended-commit-description-container">
+                <pre>
+                  - 更新筛选选项
+                    - 刷新过期缓存
+                  - 修复结果回填
+                </pre>
+            </div>
+            """.trimIndent()
+        )
+        val pages = mapOf(previous to runPage, commitPath to commitPage)
+        assertEquals(
+            "- 更新筛选选项\n  - 刷新过期缓存\n- 修复结果回填",
+            GithubParser.ciCommitBody(selectedRun, pages::getValue)
+        )
+        assertNull(GithubParser.ciCommitBody(selectedRun) { Jsoup.parse("") })
     }
 
     @Test
