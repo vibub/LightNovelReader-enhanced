@@ -382,6 +382,7 @@
         <item quantity="other">共 %1$s，%2$d 章</item>
     </plurals>
     <string name="local_book_info_title">書本快取詳情</string>
+    <string name="detail_cache_details">快取詳情</string>
     <string name="local_book_info_book_information">書本資料</string>
     <string name="local_book_info_volume_index">卷目錄</string>
     <string name="local_book_info_chapter_information">章節資料</string>
@@ -389,6 +390,7 @@
     <string name="local_book_info_reading_record">閱讀記錄</string>
     <string name="local_book_info_total">統計</string>
     <string name="local_book_clear">刪除</string>
+    <string name="local_book_clear_failed">無法清除本機書本資料</string>
     <string name="bookshelf_new_title">新建書架</string>
     <string name="bookshelf_edit_title">編輯書架</string>
     <string name="changelog">新版變化</string>

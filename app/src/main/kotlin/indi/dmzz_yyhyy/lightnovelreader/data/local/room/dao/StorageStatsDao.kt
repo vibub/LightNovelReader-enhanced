@@ -5,6 +5,7 @@ import androidx.room.Query
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.BookStorageRow
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.ChapterStorageRow
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.VolumeStorageRow
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 
 @Dao
 interface StorageStatsDao {
@@ -47,38 +48,23 @@ interface StorageStatsDao {
     )
     suspend fun getVolumeStorageRows(): List<VolumeStorageRow>
 
-    @Query(
-        """
-        select
-            id as id,
-            book_id as bookId,
-            (
-                ifnull(length(cast(id as blob)), 0) +
-                ifnull(length(cast(book_id as blob)), 0) +
-                ifnull(length(cast(title as blob)), 0)
-            ) as bytes
-        from chapter_information
-        """
-    )
+    @Query(SELECT_CHAPTER_INFORMATION_BYTES)
     suspend fun getChapterInformationBytes(): List<ChapterStorageRow>
 
-    @Query(
-        """
-        select
-            id as id,
-            book_id as bookId,
-            (
-                ifnull(length(cast(id as blob)), 0) +
-                ifnull(length(cast(book_id as blob)), 0) +
-                ifnull(length(cast(title as blob)), 0) +
-                ifnull(length(cast(content as blob)), 0) +
-                ifnull(length(cast(lastChapter as blob)), 0) +
-                ifnull(length(cast(nextChapter as blob)), 0)
-            ) as bytes
-        from chapter_content
-        """
-    )
+    @Query("$SELECT_CHAPTER_INFORMATION_BYTES where book_id in (:bookId, :legacyBookId)")
+    suspend fun getChapterInformationBytes(
+        bookId: Identifier.Book,
+        legacyBookId: Identifier.Book
+    ): List<ChapterStorageRow>
+
+    @Query(SELECT_CHAPTER_CONTENT_BYTES)
     suspend fun getChapterContentBytes(): List<ChapterStorageRow>
+
+    @Query("$SELECT_CHAPTER_CONTENT_BYTES where book_id in (:bookId, :legacyBookId)")
+    suspend fun getChapterContentBytes(
+        bookId: Identifier.Book,
+        legacyBookId: Identifier.Book
+    ): List<ChapterStorageRow>
 
     @Query(
         """
@@ -144,3 +130,30 @@ interface StorageStatsDao {
     )
     suspend fun totalChapterInformationBytes(): Long?
 }
+
+private const val SELECT_CHAPTER_INFORMATION_BYTES = """
+        select
+            id as id,
+            book_id as bookId,
+            (
+                ifnull(length(cast(id as blob)), 0) +
+                ifnull(length(cast(book_id as blob)), 0) +
+                ifnull(length(cast(title as blob)), 0)
+            ) as bytes
+        from chapter_information
+"""
+
+private const val SELECT_CHAPTER_CONTENT_BYTES = """
+        select
+            id as id,
+            book_id as bookId,
+            (
+                ifnull(length(cast(id as blob)), 0) +
+                ifnull(length(cast(book_id as blob)), 0) +
+                ifnull(length(cast(title as blob)), 0) +
+                ifnull(length(cast(content as blob)), 0) +
+                ifnull(length(cast(lastChapter as blob)), 0) +
+                ifnull(length(cast(nextChapter as blob)), 0)
+            ) as bytes
+        from chapter_content
+"""

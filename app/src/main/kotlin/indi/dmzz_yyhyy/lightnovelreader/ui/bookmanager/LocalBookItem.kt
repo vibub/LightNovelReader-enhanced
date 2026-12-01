@@ -1,6 +1,8 @@
 package indi.dmzz_yyhyy.lightnovelreader.ui.bookmanager
 
 import com.github.michaelbull.result.Result
+import indi.dmzz_yyhyy.lightnovelreader.data.storage.BookStorageUsage
+import indi.dmzz_yyhyy.lightnovelreader.data.storage.LocalBookClearTarget
 import io.nightfish.lightnovelreader.api.book.BookInformation
 import io.nightfish.lightnovelreader.api.error.WebRequestError
 import io.nightfish.lightnovelreader.api.identifier.Identifier
@@ -30,3 +32,24 @@ data class LocalBookItem(
         LocalBookClearTarget.ReadingRecord -> readingRecordBytes
     }
 }
+
+internal fun BookStorageUsage.toLocalBookItem(
+    bookInformationFlow: Flow<Result<BookInformation, WebRequestError>>,
+    chapterCount: Int,
+    volumeCount: Int,
+    readingRecordBytes: Long,
+    lastReadTime: LocalDateTime? = null
+) = LocalBookItem(
+    id = bookId,
+    bookInformationFlow = bookInformationFlow,
+    size = totalBytes + readingRecordBytes,
+    chapterCount = chapterCount,
+    volumeCount = volumeCount,
+    lastReadTime = lastReadTime,
+    bookInformationBytes = bookInformationBytes,
+    volumeBytes = volumeBytes,
+    chapterInformationBytes = chapterInformationBytes,
+    chapterContentBytes = chapterContentBytes,
+    offlineContentBytes = offlineContentBytes,
+    readingRecordBytes = readingRecordBytes
+)

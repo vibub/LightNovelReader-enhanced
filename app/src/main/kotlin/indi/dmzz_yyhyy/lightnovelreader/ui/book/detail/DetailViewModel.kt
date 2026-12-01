@@ -22,17 +22,22 @@ import indi.dmzz_yyhyy.lightnovelreader.data.download.ChapterDownloadRepository
 import indi.dmzz_yyhyy.lightnovelreader.data.download.DownloadProgressRepository
 import indi.dmzz_yyhyy.lightnovelreader.data.download.DownloadType
 import indi.dmzz_yyhyy.lightnovelreader.data.statistics.StatsRepository
+import indi.dmzz_yyhyy.lightnovelreader.data.storage.BookCacheRepository
+import indi.dmzz_yyhyy.lightnovelreader.data.storage.LocalBookClearTarget
 import indi.dmzz_yyhyy.lightnovelreader.data.work.ExportBookToEPUBWork
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.LinovelibConstants
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.sync.LinovelibBookmarkRepository
+import indi.dmzz_yyhyy.lightnovelreader.ui.bookmanager.toLocalBookItem
 import indi.dmzz_yyhyy.lightnovelreader.utils.toLegacyCompatibleSourceId
 import io.nightfish.lightnovelreader.api.identifier.Identifier
 import io.nightfish.lightnovelreader.api.book.UserReadingData
 import io.nightfish.lightnovelreader.api.web.WebDataSourcePriority
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -69,6 +74,7 @@ internal fun UserReadingData.copyWithMarkedChaptersAsRead(
 @HiltViewModel
 class DetailViewModel @Inject constructor(
     private val bookRepository: BookRepository,
+    private val bookCacheRepository: BookCacheRepository,
     private val bookshelfRepository: BookshelfRepository,
     private val chapterDownloadRepository: ChapterDownloadRepository,
     private val downloadProgressRepository: DownloadProgressRepository,
@@ -215,6 +221,35 @@ class DetailViewModel @Inject constructor(
             }
         }
         return isCachedFlow
+    }
+
+    internal suspend fun loadCacheDetails(bookId: Identifier.Book) = try {
+        val details = bookCacheRepository.getDetails(bookId)
+        details.usage.toLocalBookItem(
+            bookInformationFlow = snapshotFlow { uiState.bookInformation }.filterNotNull(),
+            chapterCount = details.chapterCount,
+            volumeCount = details.volumeCount,
+            readingRecordBytes = details.readingRecordBytes
+        )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e("DetailViewModel", "Failed to load book cache details", e)
+        null
+    }
+
+    internal suspend fun clearBookCache(
+        bookId: Identifier.Book,
+        targets: List<LocalBookClearTarget>
+    ): Int? = try {
+        val count = bookCacheRepository.clear(bookId, targets)
+        _uiState.isCached = bookRepository.getIsBookCached(bookId)
+        count
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e("DetailViewModel", "Failed to clear book cache", e)
+        null
     }
 
     fun clearCachedChapters(bookId: Identifier.Book, chapterIds: List<Identifier.Chapter>) {

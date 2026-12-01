@@ -351,6 +351,7 @@
         <item quantity="other">Всего %1$s, %2$d главы</item>
     </plurals>
     <string name="local_book_info_title">Book Cache Details</string>
+    <string name="detail_cache_details">Сведения о кэше</string>
     <string name="local_book_info_book_information">Book information</string>
     <string name="local_book_info_volume_index">Volume index</string>
     <string name="local_book_info_chapter_information">Chapter information</string>
@@ -358,6 +359,7 @@
     <string name="local_book_info_reading_record">Reading record</string>
     <string name="local_book_info_total">Total</string>
     <string name="local_book_clear">Clear</string>
+    <string name="local_book_clear_failed">Не удалось очистить локальные данные книги</string>
     <string name="bookshelf_new_title">New Bookshelf</string>
     <string name="bookshelf_edit_title">Edit Bookshelf</string>
     <string name="changelog">История изменений</string>

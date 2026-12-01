@@ -2,6 +2,7 @@ package indi.dmzz_yyhyy.lightnovelreader.ui.book.detail
 
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
@@ -117,7 +118,10 @@ import indi.dmzz_yyhyy.lightnovelreader.data.book.get
 import indi.dmzz_yyhyy.lightnovelreader.data.download.ChapterDownloadState
 import indi.dmzz_yyhyy.lightnovelreader.data.download.ChapterDownloadStatus
 import indi.dmzz_yyhyy.lightnovelreader.data.download.DownloadItem
+import indi.dmzz_yyhyy.lightnovelreader.data.storage.LocalBookClearTarget
 import indi.dmzz_yyhyy.lightnovelreader.ui.LocalNavigator
+import indi.dmzz_yyhyy.lightnovelreader.ui.bookmanager.LocalBookCacheDetails
+import indi.dmzz_yyhyy.lightnovelreader.ui.bookmanager.LocalBookItem
 import indi.dmzz_yyhyy.lightnovelreader.ui.components.Cover
 import indi.dmzz_yyhyy.lightnovelreader.ui.components.ErrorPage
 import indi.dmzz_yyhyy.lightnovelreader.ui.components.LnrSnackbar
@@ -133,6 +137,7 @@ import indi.dmzz_yyhyy.lightnovelreader.utils.formatDate
 import indi.dmzz_yyhyy.lightnovelreader.utils.fadeInOnce
 import indi.dmzz_yyhyy.lightnovelreader.utils.fadingEdge
 import indi.dmzz_yyhyy.lightnovelreader.utils.isScrollingUp
+import indi.dmzz_yyhyy.lightnovelreader.utils.showSnackbar
 import io.nightfish.lightnovelreader.api.book.BookInformation
 import io.nightfish.lightnovelreader.api.book.ChapterInformation
 import io.nightfish.lightnovelreader.api.book.Volume
@@ -153,6 +158,8 @@ fun DetailScreen(
     onClickContinueReading: () -> Unit,
     onStartCache: (Identifier.Book, List<Identifier.Chapter>, Boolean) -> Unit,
     onClearCachedChapters: (Identifier.Book, List<Identifier.Chapter>) -> Unit,
+    onLoadCacheDetails: suspend () -> LocalBookItem?,
+    onClearBookCache: (Identifier.Book, List<LocalBookClearTarget>) -> Unit,
     onRetryChapter: (Identifier.Chapter) -> Unit,
     requestAddBookToBookshelf: (Identifier.Book) -> Unit,
     onClickTag: (String) -> Unit,
@@ -169,6 +176,7 @@ fun DetailScreen(
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
     val snackbarHostState = LocalSnackbarHost.current
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
 
     val exportBottomSheetState =
         rememberBottomSheetState(initialValue = SheetValue.PartiallyExpanded)
@@ -176,6 +184,8 @@ fun DetailScreen(
 
     var showExportBottomSheet by remember { mutableStateOf(false) }
     var showInfoBottomSheet by remember { mutableStateOf(false) }
+    var showCacheDetails by remember { mutableStateOf(false) }
+    var cacheDetailsItem by remember { mutableStateOf<LocalBookItem?>(null) }
     var showBookmarkMatchDialog by remember { mutableStateOf(false) }
     var showDownloadConfirmation by remember { mutableStateOf(false) }
     var showClearCacheConfirmation by remember { mutableStateOf(false) }
@@ -187,6 +197,33 @@ fun DetailScreen(
     var isBookVolumesRetryEnabled by remember { mutableStateOf(true) }
     var reverseContents by rememberSaveable { mutableStateOf(false) }
     var chapterToLocate by remember { mutableStateOf<Identifier.Chapter?>(null) }
+
+    fun openCacheDetails() {
+        showCacheDetails = true
+    }
+
+    fun dismissCacheDetails() {
+        showCacheDetails = false
+        cacheDetailsItem = null
+    }
+
+    if (showCacheDetails) {
+        val loadFailedMessage = stringResource(R.string.load_failed)
+        LaunchedEffect(Unit) {
+            val item = onLoadCacheDetails()
+            if (item != null) {
+                cacheDetailsItem = item
+            } else {
+                dismissCacheDetails()
+                showSnackbar(
+                    coroutineScope = coroutineScope,
+                    hostState = snackbarHostState,
+                    message = loadFailedMessage
+                ) { }
+            }
+        }
+    }
+    BackHandler(enabled = showCacheDetails && cacheDetailsItem == null, onBack = ::dismissCacheDetails)
 
     val allChapterIds = uiState.bookVolumes?.component1()?.volumes.orEmpty()
         .flatMap { it.chapters }
@@ -202,6 +239,7 @@ fun DetailScreen(
     }
 
     fun openDownloadSelection(initialChapterIds: Set<Identifier.Chapter>? = null) {
+        dismissCacheDetails()
         val chapters = uiState.bookVolumes?.component1()?.volumes.orEmpty()
             .flatMap { it.chapters }
         val availableChapterIds = chapters.map { it.id }.toSet()
@@ -250,7 +288,7 @@ fun DetailScreen(
             val allowByDirection = !lazyListState.isScrollInProgress || scrollingUp
             val canGoForward = lazyListState.canScrollForward
 
-            !downloadSelectionMode && hasVolumes && canGoForward && allowByDirection
+            !downloadSelectionMode && !showCacheDetails && hasVolumes && canGoForward && allowByDirection
         }
     }
 
@@ -338,7 +376,7 @@ fun DetailScreen(
                 title = uiState.bookInformation?.map { it.title }?.getOrElse { "" } ?: "",
                 readingProgress = uiState.userReadingData?.readingProgress ?: 0f,
                 volumesEmpty = volumesEmpty,
-                onClickBackButton = onClickBackButton,
+                onClickBackButton = if (showCacheDetails) ::dismissCacheDetails else onClickBackButton,
                 onClickExport = { showExportBottomSheet = true },
                 onClickTextFormatting = {
                     uiState.bookInformation?.onOk {
@@ -350,6 +388,7 @@ fun DetailScreen(
                     }
                 },
                 onClickMarkAsRead = onClickMarkAsRead,
+                onClickCacheDetails = if (downloadSelectionMode) null else ::openCacheDetails,
                 reverseContents = reverseContents,
                 onToggleReverseContents = { reverseContents = !reverseContents },
                 scrollBehavior = scrollBehavior,
@@ -377,7 +416,8 @@ fun DetailScreen(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .background(colorScheme.surface),
-                            bottomContentPadding = downloadContentBottomPadding,
+                            bottomContentPadding = if (cacheDetailsItem != null) 320.dp
+                            else downloadContentBottomPadding,
                             uiState = uiState,
                             bookInformation = bookInformation,
                             onClickChapter = onClickChapter,
@@ -476,8 +516,14 @@ fun DetailScreen(
                 Spacer(Modifier)
             }
         }
-        }
 
+            LocalBookCacheDetails(
+                modifier = Modifier.align(Alignment.BottomCenter),
+                item = cacheDetailsItem,
+                onDismiss = ::dismissCacheDetails,
+                onClear = onClearBookCache
+            )
+        }
 
         if (showExportBottomSheet) {
             uiState.bookVolumes?.onOk { bookVolumes ->
@@ -1242,6 +1288,7 @@ private fun TopBar(
     onClickExport: () -> Unit,
     onClickTextFormatting: () -> Unit,
     onClickMarkAsRead: () -> Unit,
+    onClickCacheDetails: (() -> Unit)?,
     reverseContents: Boolean,
     onToggleReverseContents: () -> Unit,
     scrollBehavior: TopAppBarScrollBehavior,
@@ -1318,6 +1365,7 @@ private fun TopBar(
                     onClickExport = onClickExport,
                     onClickTextFormatting = onClickTextFormatting,
                     onClickMarkAsRead = onClickMarkAsRead,
+                    onClickCacheDetails = onClickCacheDetails,
                     reverseContents = reverseContents,
                     onToggleReverseContents = onToggleReverseContents
                 )
@@ -1354,6 +1402,7 @@ private fun TopBarActions(
     onClickExport: () -> Unit,
     onClickTextFormatting: () -> Unit,
     onClickMarkAsRead: () -> Unit,
+    onClickCacheDetails: (() -> Unit)?,
     reverseContents: Boolean,
     onToggleReverseContents: () -> Unit
 ) {
@@ -1398,6 +1447,14 @@ private fun TopBarActions(
                 onClick = {
                     menuExpanded = false
                     onClickMarkAsRead()
+                }
+            )
+            DropdownMenuItem(
+                enabled = onClickCacheDetails != null,
+                text = { Text(stringResource(R.string.detail_cache_details), style = typography.bodyLarge) },
+                onClick = {
+                    menuExpanded = false
+                    onClickCacheDetails?.invoke()
                 }
             )
         }

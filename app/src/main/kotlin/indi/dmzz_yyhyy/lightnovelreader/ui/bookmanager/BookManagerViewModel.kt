@@ -13,12 +13,14 @@ import indi.dmzz_yyhyy.lightnovelreader.data.download.DownloadType
 import indi.dmzz_yyhyy.lightnovelreader.data.local.OfflineContentCache
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.LightNovelReaderDatabase
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.unscopedCacheBook
-import indi.dmzz_yyhyy.lightnovelreader.utils.toLegacyCompatibleSourceId
+import indi.dmzz_yyhyy.lightnovelreader.data.storage.BookCacheRepository
+import indi.dmzz_yyhyy.lightnovelreader.data.storage.LocalBookClearTarget
 import indi.dmzz_yyhyy.lightnovelreader.data.storage.StorageUsageRepository
 import indi.dmzz_yyhyy.lightnovelreader.data.storage.StorageUsageSnapshot
 import indi.dmzz_yyhyy.lightnovelreader.data.web.WebBookDataSourceProvider
 import indi.dmzz_yyhyy.lightnovelreader.data.work.CacheBookWork
 import indi.dmzz_yyhyy.lightnovelreader.data.work.ExportBookToEPUBWork
+import indi.dmzz_yyhyy.lightnovelreader.utils.toLegacyCompatibleSourceId
 import io.nightfish.lightnovelreader.api.identifier.Identifier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -37,6 +39,7 @@ class BookManagerViewModel @Inject constructor(
     private val downloadProgressRepository: DownloadProgressRepository,
     private val database: LightNovelReaderDatabase,
     private val storageUsageRepository: StorageUsageRepository,
+    private val bookCacheRepository: BookCacheRepository,
     private val offlineContentCache: OfflineContentCache,
     val workManager: WorkManager
 ) : ViewModel() {
@@ -76,6 +79,9 @@ class BookManagerViewModel @Inject constructor(
                 }
                 .distinctUntilChanged()
                 .collectLatest { refreshLocalBooks() }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            bookCacheRepository.clears.collectLatest { refreshLocalBooks() }
         }
     }
 
@@ -219,7 +225,7 @@ class BookManagerViewModel @Inject constructor(
 
     fun clearBookData(bookId: Identifier.Book, targets: List<LocalBookClearTarget>) {
         viewModelScope.launch(Dispatchers.IO) {
-            val count = clearBookDataItems(bookId, targets)
+            val count = bookCacheRepository.clear(bookId, targets)
             if (count > 0) _clearedItemsFlow.emit(count)
         }
     }
@@ -310,54 +316,6 @@ class BookManagerViewModel @Inject constructor(
         return orphanChapterInfoIds.size + orphanChapterContentEntities.size + orphanDownloadEntities.size
     }
 
-    suspend fun clearBookDataItems(
-        bookId: Identifier.Book,
-        targets: List<LocalBookClearTarget>
-    ): Int {
-        if (targets.isEmpty()) return 0
-
-        val volumeEntities = database.bookVolumesDao().getVolumeEntitiesByBookId(bookId)
-        val chapterIds = volumeEntities
-            .flatMap { it.chapterIds }
-            .distinct()
-        val targetSet = targets.toSet()
-        val hasReadingRecord = database.userReadingDataDao().getEntity(bookId) != null
-        val chapterContentCount = if (LocalBookClearTarget.ChapterContent in targetSet) {
-            database.chapterContentDao().getIds(bookId).size
-        } else {
-            0
-        }
-
-        if (LocalBookClearTarget.ChapterContent in targetSet) {
-            bookRepository.clearCachedChapters(bookId, chapterIds)
-        }
-        database.withTransaction {
-            if (LocalBookClearTarget.VolumeAndChapterIndex in targetSet) {
-                database.bookVolumesDao().deleteChapterInformation(bookId)
-                database.bookVolumesDao().deleteByBookIds(listOf(bookId))
-            }
-            if (LocalBookClearTarget.ChapterContent in targetSet) {
-                database.chapterContentDao().deleteByBookIds(listOf(bookId))
-            }
-            if (LocalBookClearTarget.ReadingRecord in targetSet && hasReadingRecord) {
-                database.userReadingDataDao().deleteByIds(listOf(bookId))
-            }
-        }
-
-        storageUsageRepository.invalidateSnapshot()
-        refreshLocalBooks()
-
-        var clearedCount = 0
-        if (LocalBookClearTarget.VolumeAndChapterIndex in targetSet) {
-            clearedCount += volumeEntities.size + chapterIds.size
-        }
-        clearedCount += chapterContentCount
-        if (LocalBookClearTarget.ReadingRecord in targetSet && hasReadingRecord) {
-            clearedCount += 1
-        }
-        return clearedCount
-    }
-
     private suspend fun refreshLocalBooks() {
         withContext(Dispatchers.Main) {
             localBookManagerUiState.isLoading = true
@@ -382,22 +340,14 @@ class BookManagerViewModel @Inject constructor(
         val bookList =
             snapshot.books.filter { it.bookId.namespace == sourceProvider.value.id.sourceNamespace }
                 .map { usage ->
-            val readingRecordBytes = bookReadingBytesMap[usage.bookId] ?: 0L
-            LocalBookItem(
-                id = usage.bookId,
-                bookInformationFlow = bookRepository.getBookInformationFlow(usage.bookId),
-                size = usage.totalBytes + readingRecordBytes,
-                chapterCount = bookChapterCountMap[usage.bookId] ?: 0,
-                volumeCount = bookVolumeCountMap[usage.bookId] ?: 0,
-                lastReadTime = bookLastReadTimeMap[usage.bookId],
-                bookInformationBytes = usage.bookInformationBytes,
-                volumeBytes = usage.volumeBytes,
-                chapterInformationBytes = usage.chapterInformationBytes,
-                chapterContentBytes = usage.chapterContentBytes,
-                offlineContentBytes = usage.offlineContentBytes,
-                readingRecordBytes = readingRecordBytes
-            )
-        }.filter { it.size > 0L }
+                    usage.toLocalBookItem(
+                        bookInformationFlow = bookRepository.getBookInformationFlow(usage.bookId),
+                        chapterCount = bookChapterCountMap[usage.bookId] ?: 0,
+                        volumeCount = bookVolumeCountMap[usage.bookId] ?: 0,
+                        readingRecordBytes = bookReadingBytesMap[usage.bookId] ?: 0L,
+                        lastReadTime = bookLastReadTimeMap[usage.bookId]
+                    )
+                }.filter { it.size > 0L }
         val retainedSelectedIds =
             localBookManagerUiState.selectedIds.intersect(bookList.map { it.id }.toSet())
 

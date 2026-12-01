@@ -42,64 +42,7 @@ class StorageUsageRepository @Inject constructor(
     }
 
     suspend fun refreshSnapshot(): StorageUsageSnapshot = withContext(Dispatchers.IO) {
-        val storageStatsDao = database.storageStatsDao()
-
-        val bookInfoBytesMap = storageStatsDao.getBookInformationBytes()
-            .associate { it.id to it.bytes }
-
-        val volumeRows = storageStatsDao.getVolumeStorageRows()
-        val bookVolumeBytesMap = mutableMapOf<Identifier.Book, Long>()
-        val chapterToBookMap = mutableMapOf<Identifier.Chapter, Identifier.Book>()
-        volumeRows.forEach { row ->
-            bookVolumeBytesMap[row.bookId] =
-                (bookVolumeBytesMap[row.bookId] ?: 0L) + row.bytes
-            ListConverter.stringToChapterList(row.chapterIdList)
-
-                .forEach { chapterToBookMap[it] = row.bookId }
-        }
-
-        var orphanChapterInformationBytes = 0L
-        val bookChapterInfoBytesMap = mutableMapOf<Identifier.Book, Long>()
-        storageStatsDao.getChapterInformationBytes().forEach { row ->
-            val bookId = row.bookId.takeUnless { it == unscopedCacheBook(row.id.namespace) } ?: chapterToBookMap[row.id]
-            if (bookId == null) {
-                orphanChapterInformationBytes += row.bytes
-            } else {
-                bookChapterInfoBytesMap[bookId] =
-                    (bookChapterInfoBytesMap[bookId] ?: 0L) + row.bytes
-            }
-        }
-
-        var orphanChapterContentBytes = 0L
-        val bookChapterContentBytesMap = mutableMapOf<Identifier.Book, Long>()
-        storageStatsDao.getChapterContentBytes().forEach { row ->
-            val bookId = row.bookId.takeUnless { it == unscopedCacheBook(row.id.namespace) } ?: chapterToBookMap[row.id]
-            if (bookId == null) {
-                orphanChapterContentBytes += row.bytes
-            } else {
-                bookChapterContentBytesMap[bookId] =
-                    (bookChapterContentBytesMap[bookId] ?: 0L) + row.bytes
-            }
-        }
-
-        val bookIds = linkedSetOf<Identifier.Book>().apply {
-            addAll(bookInfoBytesMap.keys)
-            addAll(bookVolumeBytesMap.keys)
-            addAll(bookChapterInfoBytesMap.keys)
-            addAll(bookChapterContentBytesMap.keys)
-        }
-
-        val books = bookIds.map { bookId ->
-            BookStorageUsage(
-                bookId = bookId,
-                bookInformationBytes = bookInfoBytesMap[bookId] ?: 0L,
-                volumeBytes = bookVolumeBytesMap[bookId] ?: 0L,
-                chapterInformationBytes = bookChapterInfoBytesMap[bookId] ?: 0L,
-                chapterContentBytes = bookChapterContentBytesMap[bookId] ?: 0L,
-                offlineContentBytes = offlineContentCache.getBookCacheBytes(bookId)
-            )
-        }.sortedByDescending { it.totalBytes }
-
+        val bookStorage = calculateBookStorage()
         val appBytes = getAppFileBytes(context)
         val databaseDiskBytes = getRoomFileBytes(context, DB_NAME)
         val pluginRoots = setOf(
@@ -120,12 +63,6 @@ class StorageUsageRepository @Inject constructor(
             ) + pluginRoots
         ) + fileSize(context.filesDir)
 
-        val allBookMetadataBytes =
-            bookInfoBytesMap.values.sum() +
-                    bookVolumeBytesMap.values.sum() +
-                    bookChapterInfoBytesMap.values.sum() +
-                    orphanChapterInformationBytes
-
         val snapshot = StorageUsageSnapshot(
             totalBytes = appBytes + databaseDiskBytes + pluginBytes + cacheBytes + otherFileBytes,
             appBytes = appBytes,
@@ -133,14 +70,107 @@ class StorageUsageRepository @Inject constructor(
             pluginBytes = pluginBytes,
             cacheBytes = cacheBytes,
             otherFileBytes = otherFileBytes,
-            allBookMetadataBytes = allBookMetadataBytes,
-            orphanChapterInfoBytes = orphanChapterInformationBytes,
-            orphanChapterContentBytes = orphanChapterContentBytes,
-            books = books,
+            allBookMetadataBytes = bookStorage.metadataBytes,
+            orphanChapterInfoBytes = bookStorage.orphanChapterInformationBytes,
+            orphanChapterContentBytes = bookStorage.orphanChapterContentBytes,
+            books = bookStorage.books,
             calculatedAt = System.currentTimeMillis()
         )
         snapshotUserData.set(json.encodeToString(StorageUsageSnapshot.serializer(), snapshot))
         snapshot
+    }
+
+    internal suspend fun getBookUsage(bookId: Identifier.Book): BookStorageUsage =
+        withContext(Dispatchers.IO) { calculateBookStorage(bookId).books.single() }
+
+    private data class BookStorageBreakdown(
+        val books: List<BookStorageUsage>,
+        val metadataBytes: Long,
+        val orphanChapterInformationBytes: Long,
+        val orphanChapterContentBytes: Long
+    )
+
+    private suspend fun calculateBookStorage(bookId: Identifier.Book? = null): BookStorageBreakdown {
+        val storageStatsDao = database.storageStatsDao()
+        val legacyBookId = bookId?.let { unscopedCacheBook(it.namespace) }
+
+        val bookInfoBytesMap = storageStatsDao.getBookInformationBytes()
+            .associate { it.id to it.bytes }
+
+        val volumeRows = storageStatsDao.getVolumeStorageRows()
+        val bookVolumeBytesMap = mutableMapOf<Identifier.Book, Long>()
+        val chapterToBookMap = mutableMapOf<Identifier.Chapter, Identifier.Book>()
+        volumeRows.forEach { row ->
+            bookVolumeBytesMap[row.bookId] =
+                (bookVolumeBytesMap[row.bookId] ?: 0L) + row.bytes
+            ListConverter.stringToChapterList(row.chapterIdList)
+                .forEach { chapterToBookMap[it] = row.bookId }
+        }
+
+        var orphanChapterInformationBytes = 0L
+        val bookChapterInfoBytesMap = mutableMapOf<Identifier.Book, Long>()
+        val chapterInformationRows = if (bookId != null && legacyBookId != null) {
+            storageStatsDao.getChapterInformationBytes(bookId, legacyBookId)
+        } else {
+            storageStatsDao.getChapterInformationBytes()
+        }
+        chapterInformationRows.forEach { row ->
+            val bookId = row.bookId.takeUnless { it == unscopedCacheBook(row.id.namespace) } ?: chapterToBookMap[row.id]
+            if (bookId == null) {
+                orphanChapterInformationBytes += row.bytes
+            } else {
+                bookChapterInfoBytesMap[bookId] =
+                    (bookChapterInfoBytesMap[bookId] ?: 0L) + row.bytes
+            }
+        }
+
+        var orphanChapterContentBytes = 0L
+        val bookChapterContentBytesMap = mutableMapOf<Identifier.Book, Long>()
+        val chapterContentRows = if (bookId != null && legacyBookId != null) {
+            storageStatsDao.getChapterContentBytes(bookId, legacyBookId)
+        } else {
+            storageStatsDao.getChapterContentBytes()
+        }
+        chapterContentRows.forEach { row ->
+            val bookId = row.bookId.takeUnless { it == unscopedCacheBook(row.id.namespace) } ?: chapterToBookMap[row.id]
+            if (bookId == null) {
+                orphanChapterContentBytes += row.bytes
+            } else {
+                bookChapterContentBytesMap[bookId] =
+                    (bookChapterContentBytesMap[bookId] ?: 0L) + row.bytes
+            }
+        }
+
+        val bookIds = if (bookId != null) setOf(bookId) else linkedSetOf<Identifier.Book>().apply {
+            addAll(bookInfoBytesMap.keys)
+            addAll(bookVolumeBytesMap.keys)
+            addAll(bookChapterInfoBytesMap.keys)
+            addAll(bookChapterContentBytesMap.keys)
+        }
+
+        val books = bookIds.map { bookId ->
+            BookStorageUsage(
+                bookId = bookId,
+                bookInformationBytes = bookInfoBytesMap[bookId] ?: 0L,
+                volumeBytes = bookVolumeBytesMap[bookId] ?: 0L,
+                chapterInformationBytes = bookChapterInfoBytesMap[bookId] ?: 0L,
+                chapterContentBytes = bookChapterContentBytesMap[bookId] ?: 0L,
+                offlineContentBytes = offlineContentCache.getBookCacheBytes(bookId)
+            )
+        }.sortedByDescending { it.totalBytes }
+
+        val allBookMetadataBytes =
+            bookInfoBytesMap.values.sum() +
+                    bookVolumeBytesMap.values.sum() +
+                    bookChapterInfoBytesMap.values.sum() +
+                    orphanChapterInformationBytes
+
+        return BookStorageBreakdown(
+            books = books,
+            metadataBytes = allBookMetadataBytes,
+            orphanChapterInformationBytes = orphanChapterInformationBytes,
+            orphanChapterContentBytes = orphanChapterContentBytes
+        )
     }
 
     suspend fun invalidateSnapshot() = withContext(Dispatchers.IO) {

@@ -381,6 +381,7 @@
         <item quantity="other">共计 %1$s，%2$d 章</item>
     </plurals>
     <string name="local_book_info_title">书籍缓存详情</string>
+    <string name="detail_cache_details">缓存详情</string>
     <string name="local_book_info_book_information">书籍信息</string>
     <string name="local_book_info_volume_index">卷目录</string>
     <string name="local_book_info_chapter_information">章节信息</string>
@@ -388,6 +389,7 @@
     <string name="local_book_info_reading_record">阅读历史</string>
     <string name="local_book_info_total">总计</string>
     <string name="local_book_clear">清理本地书本</string>
+    <string name="local_book_clear_failed">无法清理本地书本数据</string>
     <string name="bookshelf_new_title">新建书架</string>
     <string name="bookshelf_edit_title">编辑书架</string>
     <string name="changelog">新版变化</string>

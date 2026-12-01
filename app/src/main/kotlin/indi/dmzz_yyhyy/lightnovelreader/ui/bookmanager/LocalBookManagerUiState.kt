@@ -3,6 +3,7 @@ package indi.dmzz_yyhyy.lightnovelreader.ui.bookmanager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import indi.dmzz_yyhyy.lightnovelreader.data.storage.LocalBookClearTarget
 import io.nightfish.lightnovelreader.api.identifier.Identifier
 
 interface LocalBookManagerUiState {

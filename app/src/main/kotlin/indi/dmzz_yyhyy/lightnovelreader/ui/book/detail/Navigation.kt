@@ -227,6 +227,25 @@ fun NavEntryScope.bookDetailDestination() {
             onClearCachedChapters = { _, chapterIds ->
                 viewModel.clearCachedChapters(bookId, chapterIds)
             },
+            onLoadCacheDetails = { viewModel.loadCacheDetails(bookId) },
+            onClearBookCache = { id, targets ->
+                coroutineScope.launch {
+                    val count = viewModel.clearBookCache(id, targets)
+                    val message = when {
+                        count == null -> context.getString(R.string.local_book_clear_failed)
+                        count > 0 -> context.resources.getQuantityString(R.plurals.book_manager_cleared_items, count, count)
+                        else -> null
+                    }
+                    if (message != null) {
+                        showSnackbar(
+                            coroutineScope = coroutineScope,
+                            hostState = snackbarHostState,
+                            message = message,
+                            withDismissAction = true
+                        )
+                    }
+                }
+            },
             onRetryChapter = { chapterId ->
                 startCache(listOf(chapterId), forceRefresh = true)
             },
