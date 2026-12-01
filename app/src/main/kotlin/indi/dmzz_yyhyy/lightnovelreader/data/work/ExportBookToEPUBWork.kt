@@ -25,7 +25,9 @@ import indi.dmzz_yyhyy.lightnovelreader.data.content.ContentComponentRepository
 import indi.dmzz_yyhyy.lightnovelreader.data.download.DownloadProgressRepository
 import indi.dmzz_yyhyy.lightnovelreader.data.download.DownloadType
 import indi.dmzz_yyhyy.lightnovelreader.data.download.MutableDownloadItem
-import indi.dmzz_yyhyy.lightnovelreader.data.web.WebBookDataSourceProvider
+import indi.dmzz_yyhyy.lightnovelreader.data.local.room.LightNovelReaderDatabase
+import indi.dmzz_yyhyy.lightnovelreader.data.text.TextProcessingRepository
+import indi.dmzz_yyhyy.lightnovelreader.data.web.proxy.ProxyWebBookDataSource
 import indi.dmzz_yyhyy.lightnovelreader.ui.book.detail.ExportType
 import indi.dmzz_yyhyy.lightnovelreader.utils.DefaultBookCoverRenderer
 import indi.dmzz_yyhyy.lightnovelreader.utils.network.ImageDownloader
@@ -41,6 +43,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import org.dom4j.Element
 import java.io.File
@@ -51,8 +54,9 @@ import java.time.LocalDateTime
 class ExportBookToEPUBWork @AssistedInject constructor(
     @Assisted appContext: Context,
     @Assisted workerParams: WorkerParameters,
-    private val webBookDataSourceProvider: WebBookDataSourceProvider,
+    private val database: LightNovelReaderDatabase,
     private val bookRepository: BookRepository,
+    private val textProcessingRepository: TextProcessingRepository,
     private val downloadProgressRepository: DownloadProgressRepository,
     private val contentComponentRepository: ContentComponentRepository
 ) : CoroutineWorker(appContext, workerParams) {
@@ -99,7 +103,7 @@ class ExportBookToEPUBWork @AssistedInject constructor(
         notificationManager.notify(bookId.hashCode(), notification)
     }
 
-    private fun updateFailureNotification(bookId: Identifier.Book) {
+    private fun updateFailureNotification(bookId: Identifier.Book? = null) {
 
         notification = NotificationCompat.Builder(applicationContext, "BookEpubExport")
             .setContentTitle(
@@ -115,7 +119,7 @@ class ExportBookToEPUBWork @AssistedInject constructor(
             .setAutoCancel(true)
             .build()
 
-        notificationManager.notify(bookId.hashCode(), notification)
+        notificationManager.notify(bookId?.hashCode() ?: id.hashCode(), notification)
     }
 
     private fun updateCompletionNotification(bookId: Identifier.Book) {
@@ -174,27 +178,77 @@ class ExportBookToEPUBWork @AssistedInject constructor(
         notificationManager.notify(bookId.hashCode(), notification)
     }
 
+    private suspend fun resolveLegacyBookId(
+        rawBookId: String,
+        volumeIds: List<String>,
+        title: String?
+    ): Identifier.Book? {
+        // 旧任务不记录书源。只使用迁移后的本地记录，不用当前选择的书源猜测归属。
+        val bookIds = database.dataSourceDao().getAll().map { it.id.child(Identifier::Book, rawBookId) }
+        val books = database.bookInformationDao().getByIds(bookIds).filter { book ->
+            // 入队时使用的是详情页显示的标题，可能经过简繁转换或格式化。
+            title.isNullOrBlank() || book.title == title ||
+                textProcessingRepository.processBookInformation { book }.title == title
+        }
+        if (books.size <= 1 || volumeIds.isEmpty()) return books.singleOrNull()?.id
+
+        val volumesByBook = database.bookVolumesDao().getVolumeEntitiesByBookIds(books.map { it.id })
+            .groupBy({ it.bookId }, { it.volumeId.id })
+        return books.singleOrNull { volumesByBook[it.id]?.containsAll(volumeIds) == true }?.id
+    }
+
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        val tempDir = applicationContext.cacheDir.resolve("epub").resolve(id.toString())
+        try {
+            export(tempDir)
+        } finally {
+            // 各卷共用已下载的图片，等整个任务结束后再清理。
+            tempDir.deleteRecursively()
+        }
+    }
+
+    private suspend fun export(tempDir: File): Result {
         createNotificationChannel()
-        val bookId = inputData.getString("bookId")?.let { Identifier.parseAs<Identifier.Book>(it) }
-            ?: return@withContext Result.failure()
-        showProgressNotification(bookId)
-        val exportType = ExportType.valueOf(
-            inputData.getString("exportType") ?: return@withContext Result.failure()
-        )
-        includeImages = inputData.getBoolean("includeImages", true)
-        imageHeader = webBookDataSourceProvider.value.imageHeader
+        val rawBookId = inputData.getString("bookId")?.takeIf(String::isNotBlank)
+            ?: return Result.failure()
+        val exportType = ExportType.entries.firstOrNull { it.name == inputData.getString("exportType") }
+            ?: return Result.failure()
+        val fileUri = inputData.getString("uri")?.let(Uri::parse) ?: return Result.failure()
         val selectedVolumeRaw = inputData.getString("selectedVolume")
-        val selectedVolumes =
-            selectedVolumeRaw?.let { Json.decodeFromString<List<Identifier.Volume>>(it) }
-        Log.d(
-            TAG,
-            "start export bookId=$bookId type=$exportType includeImages=$includeImages selectedVolume=$selectedVolumeRaw"
-        )
-        val fileUri =
-            inputData.getString("uri")?.let(Uri::parse) ?: return@withContext Result.failure()
-        val tempDir =
-            applicationContext.cacheDir.resolve("epub").resolve(bookId.hashCode().toString())
+        val legacy = !rawBookId.startsWith("book:")
+        val legacyVolumeIds = if (legacy && exportType == ExportType.VOLUMES) {
+            selectedVolumeRaw.orEmpty().split(',').filter(String::isNotBlank)
+        } else emptyList()
+        val bookId = if (legacy) {
+            resolveLegacyBookId(rawBookId, legacyVolumeIds, inputData.getString("title"))
+        } else {
+            runCatching { Identifier.parseAs<Identifier.Book>(rawBookId) }.getOrNull()
+                ?.takeUnless { it == Identifier.ALL_BOOKS }
+        }
+        if (bookId == null) {
+            Log.w(TAG, "Cannot resolve EPUB export book identifier: $rawBookId")
+            updateFailureNotification()
+            return Result.failure()
+        }
+        val selectedVolumes = if (exportType == ExportType.BOOK) emptySet() else runCatching {
+            if (legacy) {
+                legacyVolumeIds.map { Identifier.Volume(bookId.namespace, it) }.toSet()
+            } else {
+                Json.decodeFromString(ListSerializer(Identifier.Volume.Serializer), selectedVolumeRaw.orEmpty()).toSet()
+            }
+        }.getOrNull()
+        if (selectedVolumes == null || (exportType == ExportType.VOLUMES && selectedVolumes.isEmpty()) ||
+            selectedVolumes.any { it.namespace != bookId.namespace }
+        ) {
+            Log.w(TAG, "Invalid EPUB export volume selection for $bookId")
+            updateFailureNotification(bookId)
+            return Result.failure()
+        }
+        showProgressNotification(bookId)
+        includeImages = inputData.getBoolean("includeImages", true)
+        val dataSource = bookRepository.findDataSourceForBook(bookId)
+        imageHeader = dataSource?.imageHeader.orEmpty()
+        Log.d(TAG, "start export bookId=$bookId type=$exportType includeImages=$includeImages selectedVolume=$selectedVolumes")
         val cover = tempDir.resolve("cover.jpg")
             .also {
                 if (it.exists()) it.delete()
@@ -202,7 +256,8 @@ class ExportBookToEPUBWork @AssistedInject constructor(
         val downloadItem = MutableDownloadItem(
             DownloadType.EPUB_EXPORT,
             bookId,
-            bookRepository.getBookInformationFlow(bookId)
+            bookRepository.getBookInformationFlow(bookId),
+            workId = id
         )
         downloadProgressRepository.addExportItem(downloadItem)
         val tasks = mutableListOf<ImageDownloader.Task>()
@@ -215,14 +270,14 @@ class ExportBookToEPUBWork @AssistedInject constructor(
                         downloadItem.progress = 0f
                         val volumesToProcess = when (exportType) {
                             ExportType.BOOK -> bookVolumes.volumes
-                            ExportType.VOLUMES -> {
-                                if (selectedVolumes.isNullOrEmpty()) {
-                                    updateFailureNotification(bookId)
-                                    downloadItem.progress = -1f
-                                    return@withContext Result.failure()
-                                }
-                                bookVolumes.volumes.filter { selectedVolumes.contains(it.volumeId) }
-                            }
+                            ExportType.VOLUMES -> bookVolumes.volumes.filter { it.volumeId in selectedVolumes }
+                        }
+                        if (exportType == ExportType.VOLUMES &&
+                            (volumesToProcess.isEmpty() || legacy && volumesToProcess.size != selectedVolumes.size)
+                        ) {
+                            updateFailureNotification(bookId)
+                            downloadItem.progress = -1f
+                            return Result.failure()
                         }
 
                         totalChapters = volumesToProcess.sumOf { it.chapters.size }
@@ -256,7 +311,7 @@ class ExportBookToEPUBWork @AssistedInject constructor(
                                 }
                             }
                         }.onOk {
-                            return@withContext when (exportType) {
+                            return when (exportType) {
                                 ExportType.BOOK -> bookToEPUB(
                                     bookInformation,
                                     bookVolumes,
@@ -271,7 +326,7 @@ class ExportBookToEPUBWork @AssistedInject constructor(
                                 )
 
                                 ExportType.VOLUMES -> volumesToEPUB(
-                                    selectedVolumes!!,
+                                    selectedVolumes,
                                     bookInformation,
                                     bookVolumes,
                                     bookContentMap,
@@ -281,21 +336,23 @@ class ExportBookToEPUBWork @AssistedInject constructor(
                                     bookId,
                                     downloadItem,
                                     cover,
-                                    fileUri
+                                    fileUri,
+                                    dataSource
                                 )
                             }
                         }
                     }
             }.onErr {
                 updateFailureNotification(bookId)
-                return@withContext Result.failure()
+                downloadItem.progress = -1f
+                return Result.failure()
             }
 
-        return@withContext Result.success()
+        return Result.success()
     }
 
     private suspend fun volumesToEPUB(
-        selectedVolume: List<Identifier.Volume>,
+        selectedVolume: Set<Identifier.Volume>,
         bookInformation: BookInformation,
         bookVolumes: BookVolumes,
         bookContentMap: MutableMap<Identifier.Chapter, ChapterContent>,
@@ -305,7 +362,8 @@ class ExportBookToEPUBWork @AssistedInject constructor(
         bookId: Identifier.Book,
         downloadItem: MutableDownloadItem,
         cover: File,
-        fileUri: Uri
+        fileUri: Uri,
+        dataSource: ProxyWebBookDataSource?
     ): Result = withContext(Dispatchers.IO) {
         Log.d(TAG, "export volumes=$selectedVolume")
         val epubMap = mutableMapOf<String, EpubBuilder>()
@@ -347,7 +405,7 @@ class ExportBookToEPUBWork @AssistedInject constructor(
                     }
                 } else {
                     val url = runCatching {
-                        webBookDataSourceProvider.value.getCoverUriInVolume(
+                        dataSource?.getCoverUriInVolume(
                             bookId,
                             volume,
                             bookContentMap,
@@ -443,6 +501,7 @@ class ExportBookToEPUBWork @AssistedInject constructor(
             }
         }
 
+        updateCompletionNotification(bookId)
         return@withContext Result.success()
     }
 
@@ -663,9 +722,7 @@ class ExportBookToEPUBWork @AssistedInject constructor(
                     }
                 }
             }
-        tempDir.deleteRecursively()
         Log.d(TAG, "save finished")
-        updateCompletionNotification(bookId)
         return Result.success()
     }
 }

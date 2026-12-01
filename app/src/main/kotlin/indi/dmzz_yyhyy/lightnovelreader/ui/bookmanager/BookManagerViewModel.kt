@@ -86,7 +86,10 @@ class BookManagerViewModel @Inject constructor(
     }
 
     fun onClickCancel(item: DownloadItem) {
-        workManager.cancelUniqueWork(workName(item))
+        // 旧版 EPUB 任务的唯一名称使用原始书号，按实际 WorkManager ID 取消。
+        val workId = item.workId
+        if (workId != null) workManager.cancelWorkById(workId)
+        else workManager.cancelUniqueWork(workName(item))
         if (item.type == DownloadType.CACHE) {
             // 兼容升级前使用全局 cache:$bookId 命名的任务。
             workManager.cancelUniqueWork(CacheBookWork.ofId(item.bookId.id))

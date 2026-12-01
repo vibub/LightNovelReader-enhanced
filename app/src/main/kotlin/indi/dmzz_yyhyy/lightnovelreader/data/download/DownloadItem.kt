@@ -11,6 +11,7 @@ import io.nightfish.lightnovelreader.api.error.WebRequestError
 import io.nightfish.lightnovelreader.api.identifier.Identifier
 import kotlinx.coroutines.flow.Flow
 import java.time.LocalDateTime
+import java.util.UUID
 
 enum class DownloadItemState {
     RUNNING,
@@ -26,6 +27,7 @@ interface DownloadItem {
     val sourceId: Int get() = 0
     /** 用于恢复后台任务时定位原始数据源。 */
     val sourceKey: String get() = ""
+    val workId: UUID? get() = null
     val startTime: LocalDateTime
     var progress: Float
     var state: DownloadItemState
@@ -43,7 +45,8 @@ class MutableDownloadItem(
     override val bookInformationFlow: Flow<Result<BookInformation, WebRequestError>>,
     override val startTime: LocalDateTime = LocalDateTime.now(),
     override val sourceId: Int = 0,
-    override val sourceKey: String = ""
+    override val sourceKey: String = "",
+    override val workId: UUID? = null
 ): DownloadItem {
     override var progress by mutableFloatStateOf(0f)
     override var state by mutableStateOf(DownloadItemState.RUNNING)
