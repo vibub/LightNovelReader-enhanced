@@ -1,14 +1,27 @@
 package indi.dmzz_yyhyy.lightnovelreader
 
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.util.Base64
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.LightNovelReaderDatabase
+import indi.dmzz_yyhyy.lightnovelreader.data.local.room.converter.ChapterReadingProgressMapConverter
+import indi.dmzz_yyhyy.lightnovelreader.data.local.room.migration.NamespacedDataMigration
+import io.nightfish.lightnovelreader.api.identifier.Identifier
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.cbor.Cbor
+import kotlinx.serialization.encodeToByteArray
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -80,6 +93,84 @@ class DatabaseMigrationTest {
             assertEquals("", cursor.getString(1))
             assertEquals("legacy-chapter", cursor.getString(2))
             assertEquals("Legacy chapter", cursor.getString(3))
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalSerializationApi::class)
+    fun migrationPreservesReadingRecordWithoutBookId() {
+        val file = context.getDatabasePath("$databaseName-legacy-reading")
+        val time = "2026-01-02T03:04:05"
+        val progress = Cbor.encodeToByteArray(mapOf("chapter-1" to 0.25f))
+        val orphanProgress = Cbor.encodeToByteArray(mapOf("old-chapter" to 0.5f))
+        val orphanMaxProgress = Cbor.encodeToByteArray(mapOf("old-chapter" to 0.75f))
+        val namespace = "lightnovelreader.Wenku8"
+        val book = Identifier.Book(namespace, "legacy-book")
+        try {
+            SQLiteDatabase.openOrCreateDatabase(file, null).use { old ->
+                context.assets.open("migration/v17.sql").bufferedReader().useLines { lines ->
+                    lines.filter(String::isNotBlank).forEach { old.execSQL(it) }
+                }
+                old.execSQL(
+                    "INSERT INTO user_reading_data VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    arrayOf<Any>("", time, 123, 0.5, "old-chapter", "旧章", orphanProgress, orphanMaxProgress)
+                )
+                old.execSQL(
+                    "INSERT INTO user_reading_data VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    arrayOf<Any>(book.id, time, 60, 0.25, "", "", progress, progress)
+                )
+                old.version = 17
+            }
+            val room = LightNovelReaderDatabase.openFile(context, file)
+            try {
+                // 用 Room 打开旧库直到 v28，验证真实注册的迁移链和最终 schema。
+                val migrated = room.openHelper.writableDatabase
+                assertEquals(28, migrated.version)
+                migrated.query(
+                    "SELECT id, total_read_time, last_read_chapter_id, current_chapter_reading_progress_map " +
+                        "FROM user_reading_data"
+                ).use { row ->
+                    assertTrue(row.moveToFirst())
+                    assertEquals(book.toString(), row.getString(0))
+                    assertEquals(60, row.getInt(1))
+                    assertTrue(row.isNull(2))
+                    assertEquals(
+                        mapOf(Identifier.Chapter(namespace, "chapter-1") to 0.25f),
+                        ChapterReadingProgressMapConverter.byteArrayToMap(row.getBlob(3))
+                    )
+                    assertFalse(row.moveToNext())
+                }
+
+                val archiveKeyPrefix = Identifier.SettingPath(
+                    namespace, NamespacedDataMigration.UNASSIGNED_READING_DATA_PREFIX
+                ).toString()
+                migrated.query(
+                    "SELECT value FROM user_data WHERE substr(id, 1, length(?)) = ?",
+                    arrayOf(archiveKeyPrefix, archiveKeyPrefix)
+                ).use { row ->
+                    assertTrue(row.moveToFirst())
+                    val saved = Json.parseToJsonElement(row.getString(0)).jsonObject
+                    assertEquals("", saved.getValue("id").jsonPrimitive.content)
+                    assertEquals(time, saved.getValue("last_read_time").jsonPrimitive.content)
+                    assertEquals("123", saved.getValue("total_read_time").jsonPrimitive.content)
+                    assertEquals("0.5", saved.getValue("reading_progress").jsonPrimitive.content)
+                    assertEquals("old-chapter", saved.getValue("last_read_chapter_id").jsonPrimitive.content)
+                    assertEquals("旧章", saved.getValue("last_read_chapter_title").jsonPrimitive.content)
+                    val expectedProgress = mapOf(
+                        "current_chapter_reading_progress_map" to orphanProgress,
+                        "max_chapter_reading_progress_map" to orphanMaxProgress
+                    )
+                    for ((column, bytes) in expectedProgress) {
+                        val base64 = saved.getValue(column).jsonObject.getValue("base64").jsonPrimitive.content
+                        assertArrayEquals(bytes, Base64.decode(base64, Base64.NO_WRAP))
+                    }
+                    assertFalse(row.moveToNext())
+                }
+            } finally {
+                room.close()
+            }
+        } finally {
+            context.deleteDatabase(file.name)
         }
     }
 

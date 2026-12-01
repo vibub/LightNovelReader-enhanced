@@ -2,6 +2,7 @@ package indi.dmzz_yyhyy.lightnovelreader.data.local.room.migration
 
 import android.content.ContentValues
 import android.database.Cursor
+import android.util.Base64
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.converter.ChapterReadingProgressMapConverter
@@ -17,16 +18,20 @@ import kotlinx.serialization.cbor.Cbor
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import java.security.MessageDigest
 
 /** 将叉版版本 27 的数据迁入带命名空间的共库结构 */
 @OptIn(ExperimentalSerializationApi::class)
 object NamespacedDataMigration : Migration(27, 28) {
+    internal const val UNASSIGNED_READING_DATA_PREFIX = "internal.legacy.user_reading_data.empty_book_id."
+
     override fun migrate(db: SupportSQLiteDatabase) {
         val source =
             db.query("SELECT value FROM user_data WHERE path = 'settings.data.web_data_source_id'")
@@ -76,6 +81,7 @@ object NamespacedDataMigration : Migration(27, 28) {
             "book_records" to mapOf("book_id" to Identifier::Book),
             "formatting_rule" to mapOf("book_id" to Identifier::Book)
         )
+        var unassignedReadingData: ContentValues? = null
         for ((table, columns) in keyColumns) {
             rebuild(db, table, { column, type, notNull ->
                 Triple(
@@ -87,6 +93,11 @@ object NamespacedDataMigration : Migration(27, 28) {
                     )
                 )
             }) { row ->
+                if (table == "user_reading_data" && row.getAsString("id") == "") {
+                    // 旧主键允许空字符串；不猜测书籍归属，保留未经转换的整行。
+                    unassignedReadingData = row
+                    return@rebuild null
+                }
                 columns.forEach { (column, type) ->
                     val value = row.getAsString(column)
                     if (value.isNullOrEmpty() && column in setOf(
@@ -209,6 +220,27 @@ object NamespacedDataMigration : Migration(27, 28) {
             )
         )
         db.execSQL("DROP TABLE legacy_user_data")
+        unassignedReadingData?.let { archiveUnassignedReadingData(db, namespace, it) }
+    }
+
+    private fun archiveUnassignedReadingData(db: SupportSQLiteDatabase, namespace: String, row: ContentValues) {
+        val payload = buildJsonObject {
+            for (column in row.keySet().sorted()) {
+                val value = when (val raw = row[column]) {
+                    null -> JsonNull
+                    is String -> JsonPrimitive(raw)
+                    is Number -> JsonPrimitive(raw)
+                    is ByteArray -> buildJsonObject { put("base64", Base64.encodeToString(raw, Base64.NO_WRAP)) }
+                    else -> error("Unsupported legacy reading data value: $column")
+                }
+                put(column, value)
+            }
+        }.toString()
+        // 随书源的阅读数据备份，内容摘要避免导入不同旧归档时相互覆盖。
+        val digest = MessageDigest.getInstance("SHA-256").digest(payload.encodeToByteArray())
+            .joinToString("") { "%02x".format(it) }
+        val key = Identifier.SettingPath(namespace, UNASSIGNED_READING_DATA_PREFIX + digest)
+        db.execSQL("INSERT OR IGNORE INTO user_data(id, value) VALUES (?, ?)", arrayOf(key.toString(), payload))
     }
 
     // 升级上游 SQLite 归档时，不重复转换已经带命名空间的字段。
@@ -326,7 +358,7 @@ object NamespacedDataMigration : Migration(27, 28) {
         db: SupportSQLiteDatabase,
         table: String,
         column: (String, String, Boolean) -> Triple<String, String, Boolean>,
-        transform: (ContentValues) -> ContentValues
+        transform: (ContentValues) -> ContentValues?
     ) {
         data class Column(
             val name: String,
@@ -382,7 +414,7 @@ object NamespacedDataMigration : Migration(27, 28) {
                         else -> row.put(c.name, cursor.getString(index))
                     }
                 }
-                db.insertRow(table, transform(row))
+                transform(row)?.let { db.insertRow(table, it) }
             }
         }
         db.execSQL("DROP TABLE `legacy_$table`")
