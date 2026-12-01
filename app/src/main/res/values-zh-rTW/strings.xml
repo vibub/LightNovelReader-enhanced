@@ -396,6 +396,14 @@
     <string name="search_no_results">找不到內容</string>
     <string name="search_no_results_desc">檢查拼字，或換個關鍵字再試</string>
     <string name="search_results_title">\"%1$s\" 的搜尋結果 (%2$d%3$s)</string>
+    <string name="explore_search_hint">搜尋書籍</string>
+    <string name="explore_search_scope">搜尋範圍</string>
+    <string name="explore_search_by_title">依書名搜尋</string>
+    <string name="explore_search_by_author">依作者搜尋</string>
+    <string name="explore_search_title_hint">輸入書名</string>
+    <string name="explore_search_author_hint">輸入作者姓名</string>
+    <string name="explore_search_settings">搜尋設定</string>
+    <string name="explore_search_results">「%1$s」的搜尋結果</string>
     <string name="explore_search_history">搜尋歷史</string>
     <string name="start_reading">開始閱讀</string>
     <string name="continue_reading">繼續閱讀</string>
@@ -665,7 +673,6 @@
     <string name="linovelib_sync_requires_source">請先切換到 Linovelib 資料來源再同步，以確保匯入的書籍和章節書籤儲存到正確的資料來源。</string>
     <string name="linovelib_webview_hint">請在下方登入並通過站點檢查，然後點選「儲存目前 Cookie」。目前頁面：%1$s</string>
     <string name="linovelib_web_search_title">Linovelib 網頁搜尋</string>
-    <string name="linovelib_search_loading">正在載入搜尋結果…</string>
     <string name="linovelib_search_open_web">開啟網頁搜尋</string>
     <string name="linovelib_search_verification_message">網站要求輸入驗證碼才能搜尋。要開啟目前的網頁輸入驗證碼嗎？</string>
     <string name="linovelib_search_verification_hint">請在下方輸入驗證碼。載入本次搜尋結果後，應用程式會自動返回結果清單。</string>

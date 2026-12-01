@@ -841,7 +841,6 @@
     <string name="linovelib_sync_requires_source">Switch to the Linovelib data source before syncing to ensure imported books and chapter bookmarks are saved to the correct data source.</string>
     <string name="linovelib_webview_hint">Sign in below and pass the site check, then tap "Save current Cookie". Current page: %1$s</string>
     <string name="linovelib_web_search_title">Linovelib web search</string>
-    <string name="linovelib_search_loading">Loading search results…</string>
     <string name="linovelib_search_open_web">Open web search</string>
     <string name="linovelib_search_verification_message">The site requires a CAPTCHA before you can search. Open the current page to enter it?</string>
     <string name="linovelib_search_verification_hint">Enter the CAPTCHA below. When the results are ready, the app will return to the results list.</string>

@@ -82,7 +82,8 @@ internal fun ExploreSearchScreen(
     onBack: () -> Unit,
     onOpenBook: (Identifier.Book) -> Unit,
     addToBookshelf: (Identifier.Book) -> Unit,
-    openLinovelibWebSearch: (String) -> Unit
+    openLinovelibWebSearch: (String) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val page by viewModel.pageState.collectAsStateWithLifecycle()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -156,7 +157,7 @@ internal fun ExploreSearchScreen(
     val outerVertical by animateDpAsState(if (expanded) 0.dp else 8.dp, label = "Search outer vertical")
     val searchBarColors = SearchBarDefaults.colors()
 
-    ExploreScreen(Modifier.fillMaxSize(), refresh = checkConnection, uiState = exploreUiState) {
+    ExploreScreen(modifier.fillMaxSize(), refresh = checkConnection, uiState = exploreUiState) {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = if (expanded) searchBarColors.containerColor else MaterialTheme.colorScheme.background,

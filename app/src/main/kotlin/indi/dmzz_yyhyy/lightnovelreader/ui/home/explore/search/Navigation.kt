@@ -2,9 +2,14 @@ package indi.dmzz_yyhyy.lightnovelreader.ui.home.explore.search
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.LinovelibConstants
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.ui.LinovelibSearchLoader
@@ -28,6 +33,8 @@ fun NavEntryScope.exploreSearchDestination() {
         val exploreUiState = exploreViewModel.uiState
         val isActive = navigator.currentRoute == Route.Main.Explore.Search
         val isLinovelib = searchViewModel.usesLinovelibWebSearch
+        val webRequest = searchViewModel.webSearchRequest.takeIf { isActive && isLinovelib }
+        var verificationBrowserOpen by remember(webRequest?.id) { mutableStateOf(false) }
         val searchExploreUiState = remember(exploreUiState, isLinovelib) {
             if (isLinovelib) object : ExploreUiState by exploreUiState {
                 override val isOffLine: Boolean = false
@@ -37,7 +44,7 @@ fun NavEntryScope.exploreSearchDestination() {
             ExploreSearchScreen(
                 exploreUiState = searchExploreUiState,
                 viewModel = searchViewModel,
-                isActive = isActive,
+                isActive = isActive && !verificationBrowserOpen,
                 isLinovelib = isLinovelib,
                 checkConnection = {
                     val keyword = searchViewModel.submittedKeyword
@@ -47,18 +54,19 @@ fun NavEntryScope.exploreSearchDestination() {
                 onBack = { navigator.popBackStack() },
                 onOpenBook = navigator::navigateToBookDetailDestination,
                 addToBookshelf = { navigator.navigateToAddBookToBookshelfDialog(it) },
-                openLinovelibWebSearch = navigator::navigateToLinovelibWebSearchDestination
+                openLinovelibWebSearch = navigator::navigateToLinovelibWebSearchDestination,
+                modifier = if (verificationBrowserOpen) Modifier.clearAndSetSemantics { hideFromAccessibility() }
+                    else Modifier
             )
-            if (isActive && isLinovelib) {
-                searchViewModel.webSearchRequest?.let { request ->
-                    key(request.id) {
-                        LinovelibSearchLoader(
-                            request = request,
-                            onPageReady = searchViewModel::acceptWebPage,
-                            onBookDetected = searchViewModel::acceptWebBook,
-                            onFailure = searchViewModel::failWebPage
-                        )
-                    }
+            if (webRequest != null) {
+                key(webRequest.id) {
+                    LinovelibSearchLoader(
+                        request = webRequest,
+                        onVerificationBrowserOpened = { verificationBrowserOpen = true },
+                        onPageReady = searchViewModel::acceptWebPage,
+                        onBookDetected = searchViewModel::acceptWebBook,
+                        onFailure = searchViewModel::failWebPage
+                    )
                 }
             }
         }

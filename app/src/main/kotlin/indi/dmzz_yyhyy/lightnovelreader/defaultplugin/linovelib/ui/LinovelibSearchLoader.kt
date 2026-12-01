@@ -11,12 +11,15 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -29,13 +32,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -48,6 +52,7 @@ import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.search.Linovelib
 import indi.dmzz_yyhyy.lightnovelreader.utils.network.UserAgentGenerator
 import io.nightfish.lightnovelreader.api.error.WebRequestError
 import io.nightfish.lightnovelreader.api.identifier.Identifier
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
@@ -62,10 +67,11 @@ import kotlin.time.Duration.Companion.seconds
 
 /** 只为当前用户操作挂载网页；搜索结果交回分页列表，不在后台保留加载器。 */
 @OptIn(ExperimentalMaterial3Api::class)
-@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
+@SuppressLint("SetJavaScriptEnabled")
 @Composable
 internal fun LinovelibSearchLoader(
     request: LinovelibWebSearchRequest,
+    onVerificationBrowserOpened: () -> Unit,
     onPageReady: suspend (requestId: Long, url: String, html: String) -> Boolean,
     onBookDetected: (requestId: Long, book: Identifier.Book) -> Unit,
     onFailure: (requestId: Long, error: WebRequestError) -> Unit
@@ -80,6 +86,8 @@ internal fun LinovelibSearchLoader(
     var pageHttpError by remember { mutableStateOf<SearchHttpError?>(null) }
     val showBrowser = verification == SearchVerification.InBrowser
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     val resources by rememberUpdatedState(LocalResources.current)
     val currentOnPageReady by rememberUpdatedState(onPageReady)
     val currentOnBookDetected by rememberUpdatedState(onBookDetected)
@@ -210,25 +218,31 @@ internal fun LinovelibSearchLoader(
         }
     }
 
-    Dialog(onDismissRequest = ::cancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    BackHandler(enabled = showBrowser && !finished, onBack = ::cancel)
+    Box(
+        Modifier.fillMaxSize().layout { measurable, constraints ->
+            // 保留网页的布局尺寸和会话，确认前放到屏幕外，不遮挡原生加载动画或手势。
+            val overlay = measurable.measure(constraints)
+            layout(overlay.width, overlay.height) {
+                overlay.place(if (showBrowser) 0 else -overlay.width, 0)
+            }
+        }.then(
+            // 覆盖层的空白处也不能点到底下的列表，但不消费传给 WebView 的手势。
+            if (showBrowser) Modifier.pointerInput(Unit) { awaitCancellation() } else Modifier
+        )
+    ) {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             topBar = {
-                TopAppBar(
-                    title = {
-                        val titleRes = when (verification) {
-                            SearchVerification.None -> R.string.linovelib_search_loading
-                            SearchVerification.AwaitingConfirmation -> R.string.linovelib_verification_title
-                            SearchVerification.InBrowser -> R.string.linovelib_web_search_title
-                        }
-                        Text(stringResource(titleRes))
-                    },
-                    navigationIcon = { LinovelibWebCloseButton(::cancel) }
-                )
+                if (showBrowser) {
+                    TopAppBar(
+                        title = { Text(stringResource(R.string.linovelib_web_search_title)) },
+                        navigationIcon = { LinovelibWebCloseButton(::cancel) }
+                    )
+                }
             }
         ) { padding ->
-            Column(Modifier.fillMaxSize().padding(padding)) {
-                if (verification == SearchVerification.None) LinearProgressIndicator(Modifier.fillMaxWidth())
+            Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
                 if (showBrowser) {
                     Text(
                         text = stringResource(R.string.linovelib_search_verification_hint),
@@ -236,8 +250,7 @@ internal fun LinovelibSearchLoader(
                     )
                 }
                 AndroidView(
-                    modifier = Modifier.weight(1f).fillMaxWidth()
-                        .graphicsLayer { alpha = if (showBrowser) 1f else 0f },
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
                     factory = { context ->
                         FrameLayout(context).apply {
                             val browser = WebView(context).apply {
@@ -248,7 +261,6 @@ internal fun LinovelibSearchLoader(
                                 settings.userAgentString = UserAgentGenerator.generateDesktop(settings.userAgentString)
                                 settings.loadWithOverviewMode = true
                                 settings.useWideViewPort = true
-                                setOnTouchListener { _, _ -> verification != SearchVerification.InBrowser }
                                 webViewClient = object : WebViewClient() {
                                     private fun isAllowed(url: String, allowSearchRedirect: Boolean): Boolean =
                                         LinovelibConstants.isDesktopPageUrl(url) && (
@@ -329,7 +341,12 @@ internal fun LinovelibSearchLoader(
     }
     if (!finished && verification == SearchVerification.AwaitingConfirmation) {
         LinovelibVerificationDialog(
-            onConfirm = { verification = SearchVerification.InBrowser },
+            onConfirm = {
+                focusManager.clearFocus(force = true)
+                keyboard?.hide()
+                verification = SearchVerification.InBrowser
+                onVerificationBrowserOpened()
+            },
             onDismiss = ::cancel,
             messageRes = R.string.linovelib_search_verification_message
         )

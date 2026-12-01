@@ -365,6 +365,14 @@
     <string name="search_no_results">Результаты не найдены</string>
     <string name="search_no_results_desc">Проверьте правописание или попробуйте другие ключевые слова на китайском.</string>
     <string name="search_results_title">Результаты поиска по \"%1$s\" (%2$d%3$s)</string>
+    <string name="explore_search_hint">Поиск книг</string>
+    <string name="explore_search_scope">Область поиска</string>
+    <string name="explore_search_by_title">Поиск по названию</string>
+    <string name="explore_search_by_author">Поиск по автору</string>
+    <string name="explore_search_title_hint">Введите название книги</string>
+    <string name="explore_search_author_hint">Введите имя автора</string>
+    <string name="explore_search_settings">Настройки поиска</string>
+    <string name="explore_search_results">Результаты поиска по запросу «%1$s»</string>
     <string name="explore_search_history">История поиска</string>
     <string name="start_reading">Начать чтение</string>
     <string name="continue_reading">Продолжить чтение</string>
@@ -655,7 +663,6 @@
     <string name="linovelib_sync_requires_source">Перед синхронизацией переключитесь на источник данных Linovelib, чтобы импортированные книги и закладки глав были сохранены в правильный источник данных.</string>
     <string name="linovelib_webview_hint">Войдите ниже и пройдите проверку сайта, затем нажмите «Сохранить текущий Cookie». Текущая страница: %1$s</string>
     <string name="linovelib_web_search_title">Веб-поиск Linovelib</string>
-    <string name="linovelib_search_loading">Загрузка результатов поиска…</string>
     <string name="linovelib_search_open_web">Открыть веб-поиск</string>
     <string name="linovelib_search_verification_message">Для поиска сайт просит ввести код с картинки. Открыть текущую страницу, чтобы ввести его?</string>
     <string name="linovelib_search_verification_hint">Введите код с картинки ниже. Когда результаты поиска загрузятся, приложение вернётся к списку.</string>

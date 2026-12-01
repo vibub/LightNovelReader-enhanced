@@ -395,6 +395,14 @@
     <string name="search_no_results">未搜索到内容</string>
     <string name="search_no_results_desc">检查拼写，或换一个关键词重试</string>
     <string name="search_results_title">\"%1$s\" 的搜索结果 (%2$d%3$s)</string>
+    <string name="explore_search_hint">搜索书籍</string>
+    <string name="explore_search_scope">搜索范围</string>
+    <string name="explore_search_by_title">按书名搜索</string>
+    <string name="explore_search_by_author">按作者搜索</string>
+    <string name="explore_search_title_hint">输入书名</string>
+    <string name="explore_search_author_hint">输入作者名</string>
+    <string name="explore_search_settings">搜索设置</string>
+    <string name="explore_search_results">“%1$s”的搜索结果</string>
     <string name="explore_search_history">搜索历史</string>
     <string name="start_reading">开始阅读</string>
     <string name="continue_reading">继续阅读</string>
@@ -755,7 +763,6 @@
     <string name="linovelib_sync_requires_source">请先切换到 Linovelib 数据源再同步，以确保导入的书籍和章节书签保存到正确的数据源。</string>
     <string name="linovelib_webview_hint">请在下方登录并通过站点检查，然后点击“保存当前 Cookie”。当前页面：%1$s</string>
     <string name="linovelib_web_search_title">Linovelib 网页搜索</string>
-    <string name="linovelib_search_loading">正在加载搜索结果…</string>
     <string name="linovelib_search_open_web">打开网页搜索</string>
     <string name="linovelib_search_verification_message">网站要求输入验证码才能搜索。是否打开当前网页输入验证码？</string>
     <string name="linovelib_search_verification_hint">请在下方输入验证码。加载到本次搜索结果后，应用会自动返回结果列表。</string>
