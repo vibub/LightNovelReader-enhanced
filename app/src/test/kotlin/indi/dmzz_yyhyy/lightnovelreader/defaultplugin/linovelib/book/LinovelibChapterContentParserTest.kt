@@ -106,7 +106,7 @@ class LinovelibChapterContentParserTest {
         )
 
         assertNotNull(result.warning)
-        assertEquals(listOf(LinovelibChapterContentParser.WARNING_MESSAGE), result.paragraphs())
+        assertTrue(result.parts.isEmpty())
     }
 
     @Test
@@ -256,8 +256,9 @@ class LinovelibChapterContentParserTest {
     }
 
     @Test
-    fun parseRestoresCurrentChapterLogOrderWithoutMovingNestedParagraphsOrImages() {
+    fun parseUsesChapterLogRulesWithoutMovingNestedParagraphsOrImages() {
         val opening = (1..20).map { "开头$it" }
+        val version = "ab-4d04f64ed31b2f8612d2adee"
         val result = parse(
             """
                 <div id="TextContent">
@@ -272,9 +273,10 @@ class LinovelibChapterContentParserTest {
                     <p>正文丙</p>
                     <p>正文己</p>
                 </div>
-                <script src="/scripts/chapterlog.js?v=ab-4d04f64ed31b2f8612d2adee"></script>
+                <script src="/scripts/chapterlog.js?v=$version"></script>
             """.trimIndent(),
-            chapterId = "347655_2"
+            chapterId = "347655_2",
+            script = chapterLogScript(version, "0x40c*0x6+0x1b37+-0x322d", "0x1*0x31d+-0x18c1+0x1778")
         )
 
         assertNull(result.warning)
@@ -338,7 +340,7 @@ class LinovelibChapterContentParserTest {
         )
 
         assertNotNull(result.warning)
-        assertEquals(listOf(LinovelibChapterContentParser.WARNING_MESSAGE), result.paragraphs())
+        assertTrue(result.parts.isEmpty())
     }
 
     @Test
@@ -576,13 +578,36 @@ class LinovelibChapterContentParserTest {
         assertEquals(listOf(LinovelibChapterContentParser.Part.Text("第一段\n\n第二段\n\n第三段")), result.parts)
     }
 
+    @Test
+    fun chapterLogRulesAreReadFromTheScriptInsteadOfTheVersionName() {
+        val version = "ab-756679c4999faffc8a3e9c41"
+        val script = chapterLogScript(version, "-0x1e7b+-0xf1*-0xb+0x166c", "0x1b*0x129+0x5e*0xd+-0x204b")
+        assertEquals(
+            LinovelibChapterOrderRules(20, 588, 974, 9302, 49397, 233280),
+            parseLinovelibChapterOrderRules(script, version)
+        )
+        assertNull(parseLinovelibChapterOrderRules(script, "ab-mismatched"))
+        assertNull(parseLinovelibChapterOrderRules(script.replace("i--", "i++"), version))
+    }
+
+    private fun chapterLogScript(version: String, seedMultiplier: String, seedOffset: String): String = """
+        /* JIEQI_READER_RULES_BEGIN */
+        /* chapterlog: $version */
+        if(!n)return;var fixed=0x8e5+0x5*0x73c+0x1*-0x2cfd;function shuffle(a,s){var d=decoder;s=Number(s);for(var i=a[d(0x153)]-(-0xe5+-0x1*-0x2589+-0x24a3*0x1);i>-0x1*-0x143b+-0x78d*0x1+-0xcae*0x1;i--){s=(s*(-0x9b*-0x1+-0x11b*-0x25+-0x52c*0x1)+(0xbdea+0x17f7d*-0x1+0x3e*0x63c))%(0x66019+0xc*-0x3ffe+0x2f0f);var j=Math[d(0x15a)](s/(0x4f01f+-0xa0f*0x87+-0xb*-0x5b5e)*(i+(0x2385+0x4*0x445+-0x3498))),t=a[i];a[i]=a[j],a[j]=t;}return a;}var seed=Number(id)*($seedMultiplier)+($seedOffset),order=[];if(n>fixed){var front=[],tail=[];for(var j=0;j<n;j++)(j<fixed?front:tail).push(j);shuffle(tail,seed),order=front.concat(tail);}
+        /* JIEQI_READER_RULES_END */
+    """.trimIndent()
+
     private fun parse(
         html: String,
-        chapterId: String? = null
+        chapterId: String? = null,
+        script: String? = null
     ): LinovelibChapterContentParser.ParseResult {
         val document = Jsoup.parse(html, "https://www.linovelib.com/novel/1/1.html")
         val content = document.selectFirst("#TextContent") ?: error("missing content")
-        return LinovelibChapterContentParser.parse(content, chapterId) { image ->
+        val rules = script?.let {
+            requireNotNull(parseLinovelibChapterOrderRules(it, requireNotNull(content.linovelibChapterLogVersion())))
+        }
+        return LinovelibChapterContentParser.parse(content, chapterId, rules) { image ->
             image.absUrl("src").ifBlank { image.attr("src") }.let { src ->
                 when {
                     src.startsWith("//") -> "https:$src"

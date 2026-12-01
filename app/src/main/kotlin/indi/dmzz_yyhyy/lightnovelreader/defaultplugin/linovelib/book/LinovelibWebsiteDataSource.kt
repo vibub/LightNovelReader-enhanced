@@ -20,9 +20,8 @@ import io.nightfish.lightnovelreader.api.content.builder.image
 import io.nightfish.lightnovelreader.api.content.component.data.ImageComponentData
 import io.nightfish.lightnovelreader.api.content.component.SimpleTextComponentData
 import io.nightfish.lightnovelreader.api.content.component.SimpleTextStyleRange
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.time.LocalDate
@@ -36,10 +35,15 @@ private fun Throwable.rethrowIfLinovelibRequestPaused() {
     ) throw this
 }
 
+private class LinovelibChapterOrderException(message: String, cause: Throwable? = null) :
+    IllegalStateException(message, cause)
+
 class LinovelibWebsiteDataSource(
     private val jsoup: LinovelibJsoup
 ) {
     private val dateFormatter = DateTimeFormatter.ofPattern("yyyy-M-d")
+    private val chapterOrderRules = linkedMapOf<String, LinovelibChapterOrderRules>()
+    private val chapterOrderRulesMutex = Mutex()
 
     suspend fun getBookInformation(id: String): BookInformation {
         val bookId = id.normalizeBookId()
@@ -162,6 +166,7 @@ class LinovelibWebsiteDataSource(
             )
         } catch (throwable: Throwable) {
             throwable.rethrowIfLinovelibRequestPaused()
+            if (throwable is LinovelibChapterOrderException) throw throwable
             throwable
         }
 
@@ -188,7 +193,6 @@ class LinovelibWebsiteDataSource(
         val normalizedBookId = bookId
         val normalizedChapterId = chapterId
         val builder = ContentBuilder()
-        val parserWarnings = mutableListOf<String>()
         val seenPageSignatures = mutableSetOf<String>()
         val chapterParts = mutableListOf<LinovelibChapterContentParser.Part>()
         val pageBoundaries = mutableListOf<LinovelibChapterPageBoundary>()
@@ -232,8 +236,13 @@ class LinovelibWebsiteDataSource(
                 if (page == 1) break
                 error("Linovelib chapter $normalizedBookId/$normalizedChapterId page $currentPageChapterId is empty or duplicated")
             }
-            val parseResult = LinovelibChapterContentParser.parse(content, currentPageChapterId) { it.imageUrl() }
-            parseResult.warning?.let(parserWarnings::add)
+            val rules = content.linovelibChapterLogVersion()?.let { version ->
+                getChapterOrderRules(version, document.location())
+            }
+            val parseResult = LinovelibChapterContentParser.parse(content, currentPageChapterId, rules) { it.imageUrl() }
+            parseResult.warning?.let { reason ->
+                throw LinovelibChapterOrderException("$reason: $normalizedBookId/$currentPageChapterId")
+            }
             val pageWeight = parseResult.parts.linovelibContentWeight().coerceAtLeast(1)
             pageBoundaries += LinovelibChapterPageBoundary(
                 chapterId = currentPageChapterId,
@@ -270,9 +279,7 @@ class LinovelibWebsiteDataSource(
         require(hasRenderableLinovelibChapterContent(builder.components.size)) {
             "Linovelib chapter $normalizedBookId/$normalizedChapterId has no renderable content"
         }
-        val content = builder.build()
-            .withLinovelibChapterPageMap(pageBoundaries)
-            .withParserWarnings(parserWarnings)
+        val content = builder.build().withLinovelibChapterPageMap(pageBoundaries)
         val cleanTitle = title.cleanText()
         val navigation = if (cleanTitle.isBlank() || !foundFirstPrevPageScript || !foundTerminalNextPageScript) {
             getChapterNavigation(normalizedBookId, normalizedChapterId)
@@ -521,13 +528,31 @@ class LinovelibWebsiteDataSource(
         )
     }
 
-    private fun JsonObject.withParserWarnings(warnings: List<String>): JsonObject {
-        val warning = warnings.distinct().joinToString("\n").takeIf { it.isNotBlank() } ?: return this
-        return buildJsonObject {
-            this@withParserWarnings.forEach { (key, value) -> put(key, value) }
-            put(LinovelibChapterContentParser.WARNING_KEY, warning)
+    private suspend fun getChapterOrderRules(version: String, referer: String): LinovelibChapterOrderRules =
+        chapterOrderRulesMutex.withLock {
+            chapterOrderRules[version]?.let { return@withLock it }
+            if (!LINOVELIB_CHAPTER_LOG_VERSION.matches(version)) {
+                throw LinovelibChapterOrderException("Invalid Linovelib chapter order rules version")
+            }
+            val script = try {
+                jsoup.getRaw(
+                    url = "${LinovelibConstants.BASE_URL}$LINOVELIB_CHAPTER_LOG_PATH?v=$version",
+                    referer = referer,
+                    accept = "*/*",
+                    useCookie = false,
+                    retryTime = 0
+                )
+            } catch (exception: Exception) {
+                exception.rethrowIfLinovelibRequestPaused()
+                throw LinovelibChapterOrderException("Unable to load Linovelib rules $version", exception)
+            }
+            val rules = parseLinovelibChapterOrderRules(script, version)
+                ?: throw LinovelibChapterOrderException("Unsupported Linovelib chapter order rules $version")
+            // 同一版本的规则由所有章节和分页共用，只缓存验证过的参数。
+            if (chapterOrderRules.size >= 4) chapterOrderRules.remove(chapterOrderRules.keys.first())
+            chapterOrderRules[version] = rules
+            rules
         }
-    }
 
     private fun Element.toCatalogChapterCandidate(bookId: String): LinovelibCatalogChapterCandidate? {
         val href = attr("href")

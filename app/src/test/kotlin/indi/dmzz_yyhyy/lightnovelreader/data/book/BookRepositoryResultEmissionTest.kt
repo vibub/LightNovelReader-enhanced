@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -207,6 +208,21 @@ class BookRepositoryResultEmissionTest {
                 )
             )
         )
+    }
+
+    @Test
+    fun legacyLinovelibWarningIsNotUsableAsCachedChapterContent() {
+        val cached = ChapterContent(
+            id = Identifier.Chapter("test", "142735"),
+            title = "正文",
+            content = buildJsonObject {
+                putJsonArray("components") { addJsonObject {} }
+                put("linovelibParserWarning", "旧版解析失败提示")
+            },
+            prevChapter = null,
+            nextChapter = null
+        )
+        assertFalse(isUsableChapterContent(cached))
     }
 
     @Test

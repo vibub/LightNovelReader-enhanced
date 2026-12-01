@@ -30,6 +30,7 @@ import indi.dmzz_yyhyy.lightnovelreader.data.web.WebBookDataSourceManager
 import indi.dmzz_yyhyy.lightnovelreader.data.web.WebBookDataSourceProvider
 import indi.dmzz_yyhyy.lightnovelreader.data.web.proxy.ProxyWebBookDataSource
 import indi.dmzz_yyhyy.lightnovelreader.data.work.CacheBookWork
+import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.book.LinovelibChapterContentParser
 import indi.dmzz_yyhyy.lightnovelreader.utils.convertOldId
 import indi.dmzz_yyhyy.lightnovelreader.utils.toLegacyCompatibleSourceId
 import io.nightfish.lightnovelreader.api.book.BookInformation
@@ -100,6 +101,8 @@ internal fun isUsableBookVolumes(bookVolumes: BookVolumes): Boolean =
 
 internal fun isUsableChapterContent(chapterContent: ChapterContent): Boolean =
     chapterContent.id.id.isNotBlank() &&
+        // 旧版可能把 Linovelib 解析提示当作正文写入缓存，不能再把它当成离线可读内容。
+        LinovelibChapterContentParser.WARNING_KEY !in chapterContent.content &&
         (chapterContent.content["components"] as? JsonArray)?.isNotEmpty() == true
 
 internal fun <T, E> shouldEmitRemoteResult(
