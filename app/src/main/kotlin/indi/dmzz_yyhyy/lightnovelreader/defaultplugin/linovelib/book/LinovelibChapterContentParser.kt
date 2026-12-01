@@ -128,10 +128,15 @@ internal object LinovelibChapterContentParser {
 
     private fun Element.orderedContent(chapterId: String?): OrderedContent {
         val nodes = childNodes()
-        val explicitResult = restoreByExplicitOrder(nodes)
+        val chapterLogVersion = chapterLogRulesVersion()
+        val explicitResult = if (chapterLogVersion == null) {
+            restoreByExplicitOrder(nodes)
+        } else {
+            RestoreResult.NotApplicable
+        }
         if (explicitResult is RestoreResult.Restored) return OrderedContent.Nodes(explicitResult.nodes)
 
-        val seededResult = restoreByLinovelibSeededOrder(this, chapterId)
+        val seededResult = restoreByLinovelibSeededOrder(this, chapterId, chapterLogVersion)
         return when (seededResult) {
             is RestoreResult.Restored -> OrderedContent.Nodes(seededResult.nodes)
             is RestoreResult.Failed -> OrderedContent.Failed(seededResult.warning)
@@ -174,17 +179,48 @@ internal object LinovelibChapterContentParser {
         return RestoreResult.Restored(sortedNodes)
     }
 
-    private fun restoreByLinovelibSeededOrder(content: Element, chapterId: String?): RestoreResult {
+    private fun Element.chapterLogRulesVersion(): String? {
+        if (id() != "TextContent") return null
+        return ownerDocument()?.select("script[src]")?.firstNotNullOfOrNull { script ->
+            val src = script.attr("src")
+            if (src.substringBefore('?').substringAfterLast('/') != "chapterlog.js") {
+                null
+            } else {
+                src.substringAfter('?', "").substringBefore('#').split('&')
+                    .firstOrNull { it.startsWith("v=ab-") }?.removePrefix("v=")
+            }
+        }
+    }
+
+    private fun restoreByLinovelibSeededOrder(
+        content: Element,
+        chapterId: String?,
+        chapterLogVersion: String?
+    ): RestoreResult {
+        val usesChapterLog = when (chapterLogVersion) {
+            null -> false
+            LINOVELIB_CHAPTER_LOG_VERSION -> true
+            else -> return RestoreResult.Failed(WARNING_MESSAGE)
+        }
         val nodes = content.childNodes()
-        val paragraphs = content.seededParagraphs()
-        if (paragraphs.isEmpty()) return RestoreResult.NotApplicable
+        // 网页只重排直属且 innerHTML 非空的 p；带 br 的空段也占一个排序位置。
+        val paragraphs = if (usesChapterLog) {
+            content.children().filter { it.isNonEmptyParagraph() }
+        } else {
+            content.seededParagraphs()
+        }
         if (paragraphs.size <= LINOVELIB_STABLE_PARAGRAPH_COUNT) return RestoreResult.NotApplicable
         val normalizedChapterId = chapterId
             ?.substringBefore('_')
             ?.toLongOrNull()
             ?: return RestoreResult.Failed(WARNING_MESSAGE)
 
-        val permutation = linovelibParagraphPermutation(paragraphs.size, normalizedChapterId)
+        val seed = if (usesChapterLog) {
+            normalizedChapterId * 338L + 468L
+        } else {
+            normalizedChapterId * 126L + 232L
+        }
+        val permutation = linovelibParagraphPermutation(paragraphs.size, seed)
         if (permutation.distinct().size != paragraphs.size) return RestoreResult.Failed(WARNING_MESSAGE)
 
         val restoredParagraphs = MutableList<Element?>(paragraphs.size) { null }
@@ -200,7 +236,13 @@ internal object LinovelibChapterContentParser {
         if (beforeTexts != afterTexts) return RestoreResult.Failed(WARNING_MESSAGE)
 
         val restoredQueue = ArrayDeque(restored)
-        val restoredNodes = nodes.map { it.cloneWithRestoredSeedParagraphs(restoredQueue) }
+        val restoredNodes = if (usesChapterLog) {
+            nodes.map { node ->
+                if (node is Element && node.isNonEmptyParagraph()) restoredQueue.removeFirst() else node
+            }
+        } else {
+            nodes.map { it.cloneWithRestoredSeedParagraphs(restoredQueue) }
+        }
         if (restoredQueue.isNotEmpty()) return RestoreResult.Failed(WARNING_MESSAGE)
         return RestoreResult.Restored(restoredNodes)
     }
@@ -224,12 +266,13 @@ internal object LinovelibChapterContentParser {
 
     private fun Element.isSeededParagraphForOrdering(): Boolean = isNonEmptyParagraph() && !isBlankBlockTextElement()
 
-    private fun Element.isNonEmptyParagraph(): Boolean = `is`("p") && html().replace(Regex("\\s+"), "").isNotEmpty()
+    private fun Element.isNonEmptyParagraph(): Boolean =
+        normalName() == "p" && html().any { !it.isWhitespace() && it != '﻿' }
 
-    private fun linovelibParagraphPermutation(size: Int, chapterId: Long): List<Int> {
+    private fun linovelibParagraphPermutation(size: Int, initialSeed: Long): List<Int> {
         val fixedCount = minOf(LINOVELIB_STABLE_PARAGRAPH_COUNT, size)
         val shuffled = (fixedCount until size).toMutableList()
-        var seed = chapterId * LINOVELIB_SEED_MULTIPLIER + LINOVELIB_SEED_OFFSET
+        var seed = initialSeed
         for (index in shuffled.lastIndex downTo 1) {
             seed = (seed * LINOVELIB_SHUFFLE_MULTIPLIER + LINOVELIB_SHUFFLE_INCREMENT) % LINOVELIB_SHUFFLE_MODULUS
             val swapIndex = ((seed.toDouble() / LINOVELIB_SHUFFLE_MODULUS) * (index + 1)).toInt()
@@ -476,9 +519,8 @@ internal object LinovelibChapterContentParser {
         }
     }
 
+    private const val LINOVELIB_CHAPTER_LOG_VERSION = "ab-4d04f64ed31b2f8612d2adee"
     private const val LINOVELIB_STABLE_PARAGRAPH_COUNT = 20
-    private const val LINOVELIB_SEED_MULTIPLIER = 126L
-    private const val LINOVELIB_SEED_OFFSET = 232L
     private const val LINOVELIB_SHUFFLE_MULTIPLIER = 9302L
     private const val LINOVELIB_SHUFFLE_INCREMENT = 49397L
     private const val LINOVELIB_SHUFFLE_MODULUS = 233280L

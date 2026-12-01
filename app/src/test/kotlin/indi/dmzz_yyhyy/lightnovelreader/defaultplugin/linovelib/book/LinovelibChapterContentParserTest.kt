@@ -256,6 +256,39 @@ class LinovelibChapterContentParserTest {
     }
 
     @Test
+    fun parseRestoresCurrentChapterLogOrderWithoutMovingNestedParagraphsOrImages() {
+        val opening = (1..20).map { "开头$it" }
+        val result = parse(
+            """
+                <div id="TextContent">
+                    ${opening.joinToString("") { "<p>$it</p>" }}
+                    <p>正文乙</p>
+                    <p>正文甲</p>
+                    <img src="/img.jpg">
+                    <p>正文戊</p>
+                    <div><p>内嵌文字</p></div>
+                    <p><br></p>
+                    <p>正文丁</p>
+                    <p>正文丙</p>
+                    <p>正文己</p>
+                </div>
+                <script src="/scripts/chapterlog.js?v=ab-4d04f64ed31b2f8612d2adee"></script>
+            """.trimIndent(),
+            chapterId = "347655_2"
+        )
+
+        assertNull(result.warning)
+        assertEquals(
+            listOf(
+                LinovelibChapterContentParser.Part.Text((opening + listOf("正文甲", "正文乙")).joinToString("\n\n")),
+                LinovelibChapterContentParser.Part.Image("https://www.linovelib.com/img.jpg"),
+                LinovelibChapterContentParser.Part.Text("正文丙\n\n内嵌文字\n\n\n正文丁\n\n正文戊\n\n正文己")
+            ),
+            result.parts
+        )
+    }
+
+    @Test
     fun parseContinuesToSeededRestoreWhenExplicitOrderIsIncomplete() {
         val result = parse(
             """
