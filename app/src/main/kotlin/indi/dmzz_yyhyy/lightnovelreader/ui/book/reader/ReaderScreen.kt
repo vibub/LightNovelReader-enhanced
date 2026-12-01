@@ -140,6 +140,7 @@ fun ReaderScreen(
     onClickPrevChapter: () -> Unit,
     onClickNextChapter: () -> Unit,
     onChangeChapter: (chapterId: Identifier.Chapter) -> Unit,
+    onRetryChapter: (Identifier.Chapter, Long) -> Unit,
     onReadingProgress: (Identifier.Chapter, Long, Float, Boolean, ScrollReadingAnchor?) -> Unit,
     flushReadingProgress: () -> Unit,
     onClickReaderStyleSettings: () -> Unit,
@@ -289,6 +290,7 @@ fun ReaderScreen(
             onClickPrevChapter = onClickPrevChapter,
             onClickNextChapter = onClickNextChapter,
             onChangeIsImmersive = { isImmersive = !isImmersive },
+            onRetryChapter = onRetryChapter,
             onReadingProgress = onReadingProgress,
             flushReadingProgress = flushReadingProgress,
             onClickChapterComments = onOpenChapterComments
@@ -437,6 +439,7 @@ fun Content(
     onClickPrevChapter: () -> Unit,
     onClickNextChapter: () -> Unit,
     onChangeIsImmersive: () -> Unit,
+    onRetryChapter: (Identifier.Chapter, Long) -> Unit,
     onReadingProgress: (Identifier.Chapter, Long, Float, Boolean, ScrollReadingAnchor?) -> Unit,
     flushReadingProgress: () -> Unit,
     onClickChapterComments: ((ChapterEndContext) -> Unit)?,
@@ -616,6 +619,7 @@ fun Content(
                 changeIsImmersive = onChangeIsImmersive,
                 onClickPrevChapter = onClickPrevChapter,
                 onClickNextChapter = onClickNextChapter,
+                onRetryChapter = onRetryChapter,
                 onReadingProgress = onReadingProgress,
                 onClickChapterComments = onClickChapterComments,
             )

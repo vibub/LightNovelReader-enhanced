@@ -90,8 +90,8 @@ class UpdateCheckRepository @Inject constructor(
         if (checkJob != null && checkJob!!.isActive) return
         checkJob = coroutineScope.launch {
             val updateChannelKey = userDataRepository.userData(UserDataPath.Settings.App.UpdateChannel)
-                .get()?.takeUnless { it == "CI" } ?: MenuOptions.UpdateChannelOptions.DEVELOPMENT
-            // 增强版只查询 GitHub 发布渠道。
+                .getOrDefault(MenuOptions.UpdateChannelOptions.DEVELOPMENT)
+            // 增强版只从 GitHub 查询更新。
             val distributionPlatform = MenuOptions.UpdatePlatformOptions.GitHub
             Log.i("UpdateChecker", "Checking for updates from $distributionPlatform/$updateChannelKey")
             release = null

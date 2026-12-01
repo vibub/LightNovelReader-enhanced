@@ -59,16 +59,6 @@ class LinovelibSearchProvider(
         val hasEmptyMessage = document.select(".no-result, .no-results, .search-empty").any {
             it.text().contains("没有找到") || it.text().contains("沒有找到") || it.text().contains("未找到")
         }
-        if (resultCount == 0 || hasEmptyMessage) {
-            return LinovelibWebSearchPage(emptyList(), resultCount, request.page, false)
-        }
-        val containers = document.select(".search-result-list, .search-result, .search-results")
-            .ifEmpty { document.select(".book-img-text, .book-ol-normal") }
-        if (resultCount == null && containers.isEmpty()) return null
-        val results = if (containers.isEmpty()) document else Jsoup.parseBodyFragment(
-            containers.joinToString("") { it.outerHtml() }, url
-        )
-        val books = websiteDataSource.parseSearchBooks(results).takeIf { it.isNotEmpty() } ?: return null
         val pager = document.select(".pagelink, .pagination, .pages, .page")
         val pageStatsPattern = Regex("(\\d+)\\s*/\\s*(\\d+)")
         val pageStats = pager.select("*").firstNotNullOfOrNull {
@@ -78,7 +68,17 @@ class LinovelibSearchProvider(
             .firstNotNullOfOrNull { it.text().trim().toIntOrNull() }
             ?: pageStats?.groupValues?.get(1)?.toIntOrNull()
             ?: request.page
-        if (submittedResult && currentPage != request.page) return null
+        if (currentPage != request.page) return null
+        if (resultCount == 0 || hasEmptyMessage) {
+            return LinovelibWebSearchPage(emptyList(), resultCount, currentPage, false)
+        }
+        val containers = document.select(".search-result-list, .search-result, .search-results")
+            .ifEmpty { document.select(".book-img-text, .book-ol-normal") }
+        if (resultCount == null && containers.isEmpty()) return null
+        val results = if (containers.isEmpty()) document else Jsoup.parseBodyFragment(
+            containers.joinToString("") { it.outerHtml() }, url
+        )
+        val books = websiteDataSource.parseSearchBooks(results).takeIf { it.isNotEmpty() } ?: return null
         val linkedPages = document.select("a[href]").mapNotNull { link ->
             parseSearchAddress(link.absUrl("href"))?.takeIf { it.first == request.keyword }?.second
         }
@@ -120,13 +120,15 @@ class LinovelibSearchProvider(
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            Err(WebRequestError(
-                resources.getString(R.string.search_error_title),
-                error.linovelibUserMessage(resources) ?: resources.getString(R.string.linovelib_search_load_failed),
-                error
-            ))
+            Err(webSearchError(error))
         }
     }
+
+    internal fun webSearchError(error: Exception) = WebRequestError(
+        resources.getString(R.string.search_error_title),
+        error.linovelibUserMessage(resources) ?: resources.getString(R.string.linovelib_search_load_failed),
+        error
+    )
 
     companion object {
         private const val PAGE_SIZE = 20

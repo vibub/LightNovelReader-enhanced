@@ -22,10 +22,12 @@ object GithubParser {
     private const val BUILD_GRADLE_PATH = "app/build.gradle.kts"
     private const val DEFAULT_BRANCH = "refactoring"
     private const val WORKFLOW_FILE = "marge.yml"
+    private const val NIGHTLY_HOST = "https://nightly.link"
+    private const val CI_ARTIFACT_TIMEOUT_MILLIS = 4_000
+    private const val CI_RUN_LOOKBACK = 4
     private val versionCodeRegex = Regex("versionCode = ([0-9_]+)")
     private val versionNameRegex = Regex("versionName = (.*)")
-    private val artifactNameRegex = Regex("""(?:^|/)LightNovelReader-([^/\s]+)-([0-9]+)-release(?:\.(?:zip|apk))?(?:$|[?#])""")
-    private val prIdRegex = Regex("""(?:(?:Merge pull request|pull request)\s*#|/pull/)([0-9]+)""", RegexOption.IGNORE_CASE)
+    private val artifactNameRegex = Regex("""LightNovelReader-([^/\s]+)-([0-9]+)-release\.zip""")
     private val regex = Regex("([0-9]*\\.[0-9]*\\.[0-9]*\\.[0-9]*).*[^.]github.com\\n")
     private const val RAW_HOST = "https://github.com"
     private const val PROXY_HOST = "https://dgithub.xyz"
@@ -127,79 +129,42 @@ object GithubParser {
         override val downloadFileProgress: ((File, File) -> Unit)? = null
     ) : Release
 
-    private fun normalizeGithubUrl(href: String): String =
-        when {
-            href.startsWith("https://github.com") -> href.replace("https://github.com", host)
-            href.startsWith("http") -> href
-            else -> host + href
-        }
-
     private fun connectGithubPage(url: String) =
         Jsoup.connect(url).also {
             if (url.startsWith("http://")) it.header("Host", "github.com")
         }
 
-    internal fun commitReleaseNotes(commitDocument: Document, commitHref: String): String? {
-        val commitSha = commitHref.substringBefore('?').substringAfterLast('/').take(7)
-        val commitTitle = commitDocument
-            .selectFirst("div[class*=CommitHeader-module__commitMessageContainer] span.ws-pre-wrap div")
-            ?.text()
-            ?: commitDocument.selectFirst("span.ws-pre-wrap div")?.text()
-            ?: commitDocument.title().substringBefore(" · ").trim().takeIf { it.isNotBlank() }
-        val commitDescription = commitDocument
-            .selectFirst("span.extended-commit-description-container, pre.commit-desc")
-            ?.wholeText()
-            ?.trimIndent()
-            ?.trim()
+    internal data class CIRun(val path: String, val title: String)
 
-        return commitTitle?.let {
-            buildString {
-                append("本次 CI 构建来源提交")
-                if (commitSha.isNotBlank()) append(" `$commitSha`")
-                append(": \n\n")
-                appendLine(it)
-                if (!commitDescription.isNullOrBlank()) {
-                    appendLine()
-                    append(commitDescription)
-                }
-            }
-        }
-    }
-
-    internal fun workflowRunLink(workflowDocument: Document) =
+    internal fun workflowRuns(workflowDocument: Document): Sequence<CIRun> =
         workflowDocument.select(
             """a[href~=^(https://github\.com)?$REPOSITORY_PATH/actions/runs/[0-9]+$]"""
-        ).firstOrNull()
+        ).asSequence().map { link ->
+            CIRun(link.attr("href").removePrefix(RAW_HOST), link.text())
+        }.distinctBy(CIRun::path)
 
-    internal fun workflowRunCommitHref(runDocument: Document): String? =
-        runDocument.select("""a[href*="$REPOSITORY_PATH/commit/"]""")
-            .firstOrNull()
-            ?.attr("href")
-
-    internal fun workflowRunPullRequestId(workflowRunTitle: String?): String? =
-        workflowRunTitle?.let { prIdRegex.find(it)?.groups?.get(1)?.value }
-
-    internal fun pullRequestReleaseNotes(prDocument: Document): String? {
-        val description = prDocument.selectFirst(
-            "div.js-comment-body.markdown-body, div.js-comment-body, td.comment-body, div.comment-body.markdown-body, div.markdown-body"
-        ) ?: return null
-        if (description.text().trim().trimEnd('.').equals("No description provided", ignoreCase = true)) {
-            return null
+    internal fun findCIArtifact(
+        workflowDocument: Document,
+        loadArtifacts: (CIRun) -> Document?
+    ): Pair<CIRun, CIArtifact>? = workflowRuns(workflowDocument)
+        .take(CI_RUN_LOOKBACK)
+        .firstNotNullOfOrNull { run ->
+            loadArtifacts(run)?.let { workflowRunArtifact(it, run.path) }?.let { run to it }
         }
-        return description.html()
-            .takeIf { it.isNotBlank() }
-            ?.let(HtmlToMdUtil::convertHtml)
-            ?.trim()
-            ?.takeIf { it.isNotBlank() }
+
+    internal data class CIArtifact(val version: Int, val versionName: String, val downloadUrl: String)
+
+    internal fun workflowRunArtifact(document: Document, actionRunHref: String): CIArtifact? {
+        val runUrlPrefix = "$NIGHTLY_HOST$actionRunHref/"
+        return document.select("table td a[href]").firstNotNullOfOrNull { link ->
+            val downloadUrl = link.absUrl("href")
+            if (!downloadUrl.startsWith(runUrlPrefix)) return@firstNotNullOfOrNull null
+            val fileName = downloadUrl.removePrefix(runUrlPrefix).substringBefore('?').substringBefore('#')
+            val match = artifactNameRegex.matchEntire(fileName) ?: return@firstNotNullOfOrNull null
+            val version = match.groupValues[2].toIntOrNull() ?: return@firstNotNullOfOrNull null
+            CIArtifact(version, match.groupValues[1], downloadUrl)
+        }
     }
-
-    private fun parseCommitReleaseNotes(commitHref: String): String? =
-        try {
-            commitReleaseNotes(connectGithubPage(normalizeGithubUrl(commitHref)).get(), commitHref)
-        } catch (e: Exception) {
-            Log.e("GithubParser", "failed to get commit release notes: ${e.message}")
-            null
-        }
 
     private fun progressReleasePage(url: String, updatePhase: MutableStateFlow<String>): Release? {
         Jsoup
@@ -282,32 +247,17 @@ object GithubParser {
             System.setProperty("sun.net.http.allowRestrictedHeaders", "true")
             host = updateHost()
             updatePhase.tryEmit("GitHub步骤: 获取最新成功的 CI 构建")
-            val document = connectGithubPage(host + URL).get()
-            val apkLinkElement = workflowRunLink(document)
-                ?: throw IOException("未找到 $DEFAULT_BRANCH 分支的成功 CI 构建")
-            val actionRunHref = apkLinkElement.attr("href").removePrefix(RAW_HOST)
-            val runDocument = connectGithubPage(normalizeGithubUrl(actionRunHref)).get()
-            val commitHref = workflowRunCommitHref(runDocument)
-                ?: throw IOException("未找到 CI 构建对应的提交")
-            updatePhase.tryEmit("GitHub步骤: 拉取构建提交版本号")
-            val gradle = fetchRawGithubText(commitHref.substringAfterLast('/'))
-            val fallbackVersionCode = versionCodeRegex.find(gradle)?.groups?.get(1)?.value?.replace("_", "")?.toIntOrNull() ?: Log.e("GithubParser", "failed to get versionCode").also { return null }
-            val fallbackVersionName = versionNameRegex.find(gradle)?.groups?.get(1)?.value?.replace("\"", "") ?: Log.e("GithubParser", "failed to get versionName").also { return null }
+            val document = connectGithubPage(host + URL).timeout(6_000).get()
             updatePhase.tryEmit("GitHub步骤: 获取apk下载链接")
-            val actionUrl = "https://nightly.link$actionRunHref"
-            val fileDocument = Jsoup.connect(actionUrl).get()
-            val artifactLinkElement = fileDocument
-                .select("body > article > table > tbody > tr > td > a")
-                .first()
-                ?: Log.e("GithubParser", "failed to get artifact link").let { return null }
-            val apkDownloadHref = artifactLinkElement.attr("href")
-            val artifactFileName = apkDownloadHref.substringBefore('?').substringAfterLast('/')
-            val artifactMatch = artifactNameRegex.find(artifactLinkElement.text())
-                ?: artifactNameRegex.find(artifactFileName)
-            val versionCode = artifactMatch?.groups?.get(2)?.value?.toIntOrNull() ?: fallbackVersionCode
-            val versionName = artifactMatch?.groups?.get(1)?.value ?: fallbackVersionName
-            val downloadUrls = listOf(apkDownloadHref)
-            val downloadUrl = downloadUrls.first()
+            val (run, artifact) = findCIArtifact(document) { run ->
+                try {
+                    Jsoup.connect("$NIGHTLY_HOST${run.path}").timeout(CI_ARTIFACT_TIMEOUT_MILLIS).get()
+                } catch (e: IOException) {
+                    if (Thread.currentThread().isInterrupted) throw e
+                    Log.w("GithubParser", "Failed to load CI artifacts for ${run.path}", e)
+                    null
+                }
+            } ?: return null
             val downloadFileProgress: ((File, File) -> Unit) = { zipFile, targetApk ->
                 try {
 
@@ -336,41 +286,24 @@ object GithubParser {
                     throw e
                 }
             }
-            updatePhase.tryEmit("GitHub步骤: 获取更新日志")
-
-            val workflowRunTitle = apkLinkElement.text()
-                .trim()
-                .takeIf { it.isNotBlank() && it != "ReleaseApkBuild" }
-            // 日志必须跟随所选构建，不能从历史运行列表中借用其他提交的 PR。
-            val commitReleaseNotes = parseCommitReleaseNotes(commitHref)
-            val prId = workflowRunPullRequestId(workflowRunTitle)
-            val prReleaseNotes = if (commitReleaseNotes == null && prId != null) {
-                try {
-                    val prDocument = connectGithubPage("$host$REPOSITORY_PATH/pull/$prId").get()
-                    pullRequestReleaseNotes(prDocument)
-                } catch (e: Exception) {
-                    Log.e("GithubParser", "failed to get PR release notes: ${e.message}")
-                    null
+            // 使用同一次运行的标题与链接，不让额外的日志请求阻塞更新发现。
+            val releaseNotes = buildString {
+                appendLine("**注意! 这是一个由 GitHub Actions 构建出来的版本, 此版本未经过严格测试**")
+                if (run.title.isNotBlank()) {
+                    appendLine()
+                    appendLine(run.title)
                 }
-            } else null
-            val notes = commitReleaseNotes
-                ?: prReleaseNotes
-                ?: workflowRunTitle?.let { "本次 CI 构建来源: $it" }
-                ?: "暂无可用更新日志。"
-            val releaseNotes = "**注意! 这是一个由 GitHub Actions 构建出来的版本, 此版本未经过严格测试**\n\n$notes"
+                appendLine()
+                append("[GitHub Actions]($RAW_HOST${run.path})")
+            }
 
-            updatePhase.tryEmit("GitHub步骤: 比对版本号")
-            val lastReleaseRelease = ReleaseParser.parser(MutableStateFlow(""))
-            return if (lastReleaseRelease == null || lastReleaseRelease.version < versionCode)
-                GithubRelease(
-                    versionCode,
-                    versionName.toString() ,
-                    releaseNotes,
-                    downloadUrl,
-                    downloadUrls,
-                    downloadFileProgress
-                )
-            else lastReleaseRelease
+            return GithubRelease(
+                version = artifact.version,
+                versionName = artifact.versionName,
+                releaseNotes = releaseNotes,
+                downloadUrl = artifact.downloadUrl,
+                downloadFileProgress = downloadFileProgress
+            )
         }
     }
 }

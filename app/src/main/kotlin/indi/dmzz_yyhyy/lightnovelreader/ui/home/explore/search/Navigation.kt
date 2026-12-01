@@ -2,10 +2,12 @@ package indi.dmzz_yyhyy.lightnovelreader.ui.home.explore.search
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.LinovelibConstants
+import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.ui.LinovelibSearchLoader
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.ui.LinovelibWebBookScreen
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.ui.LinovelibWebSearchScreen
 import indi.dmzz_yyhyy.lightnovelreader.ui.LocalNavigator
@@ -24,7 +26,8 @@ fun NavEntryScope.exploreSearchDestination() {
         val exploreViewModel = activityHiltViewModel<ExploreViewModel>()
         val searchViewModel = hiltViewModel<ExploreSearchViewModel>()
         val exploreUiState = exploreViewModel.uiState
-        val isLinovelib = exploreUiState.sourceId == LinovelibConstants.SOURCE_ID
+        val isActive = navigator.currentRoute == Route.Main.Explore.Search
+        val isLinovelib = searchViewModel.usesLinovelibWebSearch
         val searchExploreUiState = remember(exploreUiState, isLinovelib) {
             if (isLinovelib) object : ExploreUiState by exploreUiState {
                 override val isOffLine: Boolean = false
@@ -34,7 +37,7 @@ fun NavEntryScope.exploreSearchDestination() {
             ExploreSearchScreen(
                 exploreUiState = searchExploreUiState,
                 viewModel = searchViewModel,
-                isActive = navigator.currentRoute == Route.Main.Explore.Search,
+                isActive = isActive,
                 isLinovelib = isLinovelib,
                 checkConnection = {
                     val keyword = searchViewModel.submittedKeyword
@@ -46,6 +49,18 @@ fun NavEntryScope.exploreSearchDestination() {
                 addToBookshelf = { navigator.navigateToAddBookToBookshelfDialog(it) },
                 openLinovelibWebSearch = navigator::navigateToLinovelibWebSearchDestination
             )
+            if (isActive && isLinovelib) {
+                searchViewModel.webSearchRequest?.let { request ->
+                    key(request.id) {
+                        LinovelibSearchLoader(
+                            request = request,
+                            onPageReady = searchViewModel::acceptWebPage,
+                            onBookDetected = searchViewModel::acceptWebBook,
+                            onFailure = searchViewModel::failWebPage
+                        )
+                    }
+                }
+            }
         }
     }
     entry<Route.Main.Explore.LinovelibWebSearch> { route ->

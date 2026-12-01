@@ -258,9 +258,8 @@ private fun PluginOverviewPage(
             Spacer(Modifier.height(16.dp))
             PluginHeroCard(
                 enabled = isEnabled,
-                onClickSwitch = {
-                    onClickSwitch(pluginInfo)
-                }
+                compatible = pluginInfo.isApiSupported,
+                onClickSwitch = { onClickSwitch(pluginInfo) }
             )
         }
         item {
@@ -279,6 +278,7 @@ private fun PluginOverviewPage(
 @Composable
 private fun PluginHeroCard(
     enabled: Boolean,
+    compatible: Boolean,
     onClickSwitch: () -> Unit
 ) {
     Surface(
@@ -286,7 +286,7 @@ private fun PluginHeroCard(
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
             .clip(RoundedCornerShape(18.dp))
-            .combinedClickable(onClick = onClickSwitch),
+            .combinedClickable(enabled = compatible, onClick = onClickSwitch),
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
@@ -297,7 +297,10 @@ private fun PluginHeroCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = stringResource(R.string.plugin_enable_label),
+                text = stringResource(
+                    if (compatible) R.string.plugin_enable_label
+                    else R.string.plugin_install_version_incompatible
+                ),
                 style = MaterialTheme.typography.displayMedium.copy(
                     fontWeight = FontWeight.Normal
                 ),
@@ -306,6 +309,7 @@ private fun PluginHeroCard(
             Spacer(Modifier.weight(1f))
             Switch(
                 checked = enabled,
+                enabled = compatible,
                 onCheckedChange = { onClickSwitch() }
             )
         }

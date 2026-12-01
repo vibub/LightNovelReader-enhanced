@@ -57,6 +57,12 @@ class PluginInstallerDialogViewModel @Inject constructor(
                 ApiMetadata.API_VERSION
             )
 
+            is PluginInstallError.MissingApiVersion -> context.getString(R.string.plugin_api_incompatible)
+
+            is PluginInstallError.InconsistentApiVersion -> context.getString(
+                R.string.plugin_install_version_incompatible
+            )
+
             is PluginInstallError.AppPluginExist -> context.getString(
                 R.string.plugin_error_app_plugin_exist
             )

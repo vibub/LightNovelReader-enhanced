@@ -654,7 +654,8 @@
     <string name="plugin_install_invalid_missing_annotation">Invalid plugin: missing a valid @Plugin annotation.\nPlease select a .lnrp plugin install file again.</string>
     <string name="plugin_install_invalid_missing_api_version">Invalid plugin: missing apiVersion</string>
     <string name="plugin_install_version_incompatible">Plugin version incompatible</string>
-    <string name="plugin_api_incompatible">This plugin was built for an older version of LightNovelReader and is not compatible with the current version.\nUpdating the plugin may resolve this issue.</string>
+    <string name="plugin_api_incompatible">This plugin is not compatible with this version of LightNovelReader. Install a compatible version of the plugin.</string>
+    <string name="plugin_store_api_version_unknown">The store listing does not specify which API version this plugin requires.</string>
     <string name="plugin_install_cancelled">Installation cancelled</string>
     <string name="plugin_install_failed_with_reason">Installation failed: %1$s</string>
     <string name="plugin_error_unsupported_api">Unsupported API version %1$d, current version is %2$d</string>

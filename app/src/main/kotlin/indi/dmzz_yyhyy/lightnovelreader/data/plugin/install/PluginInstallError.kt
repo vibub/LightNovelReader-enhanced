@@ -13,4 +13,9 @@ sealed class PluginInstallError(message: String) : Error(message) {
     class PluginNotSupport(val pluginUsedApiVersion: Int) : PluginInstallError(
         "unsupported api version, $pluginUsedApiVersion, which the plugin used, the current api version is ${ApiMetadata.API_VERSION}"
     )
+
+    class MissingApiVersion : PluginInstallError("Missing or invalid lnr_plugin_api_version in plugin manifest")
+
+    class InconsistentApiVersion(manifestApi: Int, annotationApi: Int) :
+        PluginInstallError("Plugin manifest API version $manifestApi differs from annotation API version $annotationApi")
 }

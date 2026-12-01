@@ -16,6 +16,7 @@ class EntryProcessor(
 
     private fun generateManifest(
         pluginClass: String,
+        apiVersion: Int,
         webDataSourceClassList: List<String>,
         dependencies: Dependencies
     ) {
@@ -33,6 +34,7 @@ class EntryProcessor(
                           xmlns:tools="http://schemas.android.com/tools">
                     <application>
                     <meta-data android:name="lnr_plugin" android:value="$pluginClass" tools:node="merge"/>
+                    <meta-data android:name="lnr_plugin_api_version" android:value="$apiVersion" tools:node="merge"/>
                     <meta-data android:name="lnr_web_data_source" android:value="${
                     webDataSourceClassList.joinToString(
                         separator = ";"
@@ -50,8 +52,9 @@ class EntryProcessor(
      * 如果[io.nightfish.lightnovelreader.api.plugin.Plugin]注解不存在, 则跳过所有的处理
      */
     override fun process(resolver: Resolver): List<KSAnnotated> {
+        val pluginAnnotationName = "io.nightfish.lightnovelreader.api.plugin.Plugin"
         val pluginSymbols = resolver
-            .getSymbolsWithAnnotation("io.nightfish.lightnovelreader.api.plugin.Plugin")
+            .getSymbolsWithAnnotation(pluginAnnotationName)
             .filterIsInstance<KSClassDeclaration>()
             .toList()
 
@@ -60,9 +63,13 @@ class EntryProcessor(
             .filterIsInstance<KSClassDeclaration>()
             .toList()
 
-        val pluginClass = pluginSymbols.firstNotNullOfOrNull {
-            it.qualifiedName?.asString()
-        } ?: return emptyList()
+        val pluginSymbol = pluginSymbols.firstOrNull { it.qualifiedName != null }
+            ?: return emptyList()
+        val pluginClass = pluginSymbol.qualifiedName?.asString() ?: return emptyList()
+        val apiVersion = pluginSymbol.annotations
+            .firstOrNull { it.annotationType.resolve().declaration.qualifiedName?.asString() == pluginAnnotationName }
+            ?.arguments?.firstOrNull { it.name?.asString() == "apiVersion" }?.value as? Int
+            ?: return listOf(pluginSymbol)
 
         val dataSourceClassList = webDataSourceSymbols.mapNotNull {
             it.qualifiedName?.asString()
@@ -75,6 +82,7 @@ class EntryProcessor(
 
         generateManifest(
             pluginClass,
+            apiVersion,
             dataSourceClassList,
             Dependencies(aggregating = true, *sourceFiles)
         )

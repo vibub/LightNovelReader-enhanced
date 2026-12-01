@@ -2,6 +2,7 @@ package indi.dmzz_yyhyy.lightnovelreader.data.plugin
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
@@ -208,7 +209,7 @@ class PluginManager @Inject constructor(
                     } else metadata
                 }
                 metadata.also(mutableAllPluginMetadataList::add)
-                if (enabledPlugins.contains(dir.name) && ApiCompat.isSupported(metadata.apiVersion)) {
+                if (enabledPlugins.contains(dir.name) && metadata.isApiSupported) {
                     loadPlugin(dir.name).onErr {
                         Log.e(TAG, "failed to load plugin ${dir.name}")
                         it.printStackTrace()
@@ -280,7 +281,7 @@ class PluginManager @Inject constructor(
         emit(InstallState.Start.ParsePackageInfo)
         val packageInfo = appContext.packageManager.getPackageArchiveInfo(
             plugin.path,
-            PackageManager.GET_PERMISSIONS
+            PackageManager.GET_META_DATA
         )
         if (packageInfo == null) {
             emit(InstallState.Error(Error("Failed to get package info from APK file: ${plugin.name}")))
@@ -288,27 +289,18 @@ class PluginManager @Inject constructor(
         }
         val packageName = packageInfo.packageName
 
-        emit(InstallState.Start.Clean)
-        val pluginDir = getPluginDir(packageName)
-        val lock = getPluginInstallLock(pluginDir)
-        if (lock.exists()) {
-            deletePluginWithoutData(pluginDir)
-        }
-        loadedPluginMap[packageName]?.let {
-            unloadPlugin(packageName)
-        }
-
         emit(InstallState.Start.ParsePluginMetadata)
-        val newPluginMetadata = getPluginMetadata(plugin, packageName).onErr {
+        val newPluginMetadata = readPluginEntry(plugin, packageInfo).onErr {
             emit(InstallState.Error(it))
             return@flow
-        }.get() ?: return@flow
+        }.get()?.first ?: return@flow
 
         emit(InstallState.Start.CheckPluginInstallLegality)
-
+        val pluginDir = getPluginDir(packageName)
+        val lock = getPluginInstallLock(pluginDir)
         val metadataFile = getPluginMetadataFile(pluginDir)
         val currentPluginApk = getPluginFile(pluginDir)
-        if (currentPluginApk.exists()) {
+        if (currentPluginApk.exists() && !lock.exists()) {
             runCatching {
                 metadataFile
                     .inputStream()
@@ -319,9 +311,6 @@ class PluginManager @Inject constructor(
             }.andThen { currentPluginMetadata ->
                 if (newPluginMetadata.packageName in appPluginInfos.map { it.packageName }) {
                     return@andThen Err(PluginInstallError.AppPluginExist())
-                }
-                if (!ApiCompat.isSupported(newPluginMetadata.apiVersion)) {
-                    return@andThen Err(PluginInstallError.PluginNotSupport(currentPluginMetadata.apiVersion))
                 }
                 if (currentPluginMetadata.version > newPluginMetadata.version) {
                     return@andThen Err(PluginInstallError.CurrentPluginVersionTooHighError())
@@ -338,6 +327,11 @@ class PluginManager @Inject constructor(
                 emit(InstallState.Error(it))
                 return@flow
             }
+        }
+
+        emit(InstallState.Start.Clean)
+        if (packageName in loadedPluginMap) {
+            unloadPlugin(packageName)
         }
 
         emit(InstallState.Start.WritePluginMetadataToFile)
@@ -406,20 +400,16 @@ class PluginManager @Inject constructor(
         pluginPackage: String
     ): Result<PluginMetadata, Throwable> {
         val pluginDir = getPluginDir(pluginPackage)
+        val plugin = getPluginFile(pluginDir)
         val packageInfo = appContext.packageManager.getPackageArchiveInfo(
-            getPluginFile(pluginDir).absolutePath,
-            PackageManager.GET_PERMISSIONS
-        ) ?: run {
+            plugin.absolutePath,
+            PackageManager.GET_META_DATA
+        )?.takeIf { it.packageName == pluginPackage } ?: run {
             val error = Error("Failed to get package info for plugin: $pluginPackage")
             Log.e(TAG, "loadPlugin($pluginPackage): ${error.message}", error)
             return Err(error)
         }
-        val plugin = getPluginFile(pluginDir)
-        return runCatching {
-            plugin.setReadOnly()
-        }.andThen {
-            getPluginMetadataAndPluginClass(packageInfo.packageName)
-        }.andThen { pair ->
+        return readPluginEntry(plugin, packageInfo, getPluginLibsDir(pluginDir).absolutePath).andThen { pair ->
             mutableErrorPluginMap.remove(pluginPackage)
             require(pair.first.namespace != "lightnovelreader") { "The host namespace is reserved" }
             require(pair.first.namespace.matches(Regex("[A-Za-z0-9_.-]+"))) { "Invalid plugin namespace" }
@@ -441,9 +431,8 @@ class PluginManager @Inject constructor(
 
             val classLoader = instance.javaClass.classLoader
             if (classLoader !is PathClassLoader) return@andThen Err(Error("Failed to get DexClassLoader from plugin instance, got: ${classLoader?.javaClass?.name}"))
-            val webDataSourceClassNames = appContext.packageManager
-                .getPackageArchiveInfo(plugin.absolutePath, PackageManager.GET_META_DATA)
-                ?.applicationInfo?.metaData?.getString("lnr_web_data_source")
+            val webDataSourceClassNames = packageInfo.applicationInfo?.metaData
+                ?.getString("lnr_web_data_source")
                 ?.split(";")
                 ?.filter { it.isNotEmpty() }
                 ?: emptyList()
@@ -469,7 +458,9 @@ class PluginManager @Inject constructor(
                 "loadPlugin($pluginPackage) failed: ${error.message ?: error.toString()}",
                 error
             )
-            markPluginError(pluginPackage, error.toString())
+            if (error !is PluginInstallError) {
+                markPluginError(pluginPackage, error.toString())
+            }
         }
     }
 
@@ -479,59 +470,35 @@ class PluginManager @Inject constructor(
         mutableAllPluginMetadataList.removeAll { it.packageName == packageName }
     }
 
-    private fun getPluginMetadata(
+    private fun readPluginEntry(
         file: File,
-        packageName: String
-    ): Result<PluginMetadata, Throwable> =
-        runCatching {
-            if (file.canWrite() && !file.setReadOnly()) error("Failed to set read-only plugin file")
-            val pluginClassName = appContext.packageManager
-                .getPackageArchiveInfo(file.absolutePath, PackageManager.GET_META_DATA)
-                ?.applicationInfo?.metaData?.getString("lnr_plugin")
-                ?: error("lnr_plugin not found in manifest meta-data of ${file.name}")
-            val cl = classLoader(file.absolutePath, null, this.javaClass.classLoader)
-            cl.loadClass(pluginClassName)
-        }.andThen {
-            runCatching {
-                val plugin = it.getAnnotation(Plugin::class.java)
-                    ?: return@andThen Err(Error("Failed to get plugin annotation from the plugin class"))
-                PluginMetadata.parse(
-                    plugin,
-                    packageName,
-                    getApkSignatures(file)?.isNotEmpty() == true
-                )
-            }
-        }
+        packageInfo: PackageInfo,
+        librarySearchPath: String? = null
+    ): Result<Pair<PluginMetadata, Class<*>>, Throwable> = runCatching {
+        // 在 ART 按新 ABI 链接插件类之前拒绝旧二进制。
+        val manifest = packageInfo.applicationInfo?.metaData
+            ?: throw PluginInstallError.MissingApiVersion()
+        val apiVersion = manifest.getInt("lnr_plugin_api_version")
+        if (apiVersion <= 0) throw PluginInstallError.MissingApiVersion()
+        if (!ApiCompat.isSupported(apiVersion)) throw PluginInstallError.PluginNotSupport(apiVersion)
 
-    private fun getPluginMetadataAndPluginClass(packageName: String): Result<Pair<PluginMetadata, Class<*>>, Throwable> =
-        runCatching {
-            val pluginDir = getPluginDir(packageName)
-            val pluginFile = getPluginFile(pluginDir)
-            val pluginClassName = appContext.packageManager
-                .getPackageArchiveInfo(pluginFile.absolutePath, PackageManager.GET_META_DATA)
-                ?.applicationInfo?.metaData?.getString("lnr_plugin")
-                ?: error("lnr_plugin not found in manifest meta-data of $packageName")
-            val cl = classLoader(
-                pluginFile.absolutePath,
-                getPluginLibsDir(pluginDir).absolutePath,
-                this.javaClass.classLoader
-            )
-            Pair(cl, pluginClassName)
-        }.andThen { (cl, pluginClassName) ->
-            runCatching {
-                val clazz = cl.loadClass(pluginClassName)
-                val plugin = clazz.getAnnotation(Plugin::class.java)
-                    ?: return@andThen Err(Error("Failed to get plugin annotation from the plugin class"))
-                Pair(
-                    PluginMetadata.parse(
-                        plugin,
-                        packageName,
-                        getApkSignatures(getPluginFile(getPluginDir(packageName)))?.isNotEmpty() == true
-                    ),
-                    clazz
-                )
-            }
+        val pluginClassName = manifest.getString("lnr_plugin")
+            ?: error("lnr_plugin not found in manifest meta-data of ${file.name}")
+        if (file.canWrite() && !file.setReadOnly()) error("Failed to set read-only plugin file")
+        val clazz = classLoader(file.absolutePath, librarySearchPath, javaClass.classLoader)
+            .loadClass(pluginClassName)
+        val plugin = clazz.getAnnotation(Plugin::class.java)
+            ?: error("Failed to get plugin annotation from the plugin class")
+        if (plugin.apiVersion != apiVersion) {
+            throw PluginInstallError.InconsistentApiVersion(apiVersion, plugin.apiVersion)
         }
+        val metadata = PluginMetadata.parse(
+            plugin,
+            packageInfo.packageName,
+            getApkSignatures(file)?.isNotEmpty() == true
+        )
+        metadata to clazz
+    }
 
     @Composable
     fun PluginContent(packageName: String, paddingValues: PaddingValues) {

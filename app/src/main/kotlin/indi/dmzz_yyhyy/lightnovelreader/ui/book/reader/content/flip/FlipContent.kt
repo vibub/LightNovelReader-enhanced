@@ -14,6 +14,8 @@ import androidx.compose.foundation.pager.PagerSnapDistance
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -55,6 +57,7 @@ import indi.dmzz_yyhyy.lightnovelreader.ui.book.reader.content.MeasuredComponent
 import indi.dmzz_yyhyy.lightnovelreader.ui.book.reader.content.chapterOverscroll
 import indi.dmzz_yyhyy.lightnovelreader.ui.book.reader.content.isVertical
 import indi.dmzz_yyhyy.lightnovelreader.ui.home.settings.data.MenuOptions
+import indi.dmzz_yyhyy.lightnovelreader.utils.LocalSnackbarHost
 import io.nightfish.lightnovelreader.api.content.component.WriteMode
 import io.nightfish.lightnovelreader.api.identifier.Identifier
 import kotlinx.coroutines.Job
@@ -67,12 +70,11 @@ import kotlin.time.Duration.Companion.milliseconds
 private data class FlipPage(
     val chapterId: Identifier.Chapter,
     val index: Int,
-    val count: Int,
+    val progress: Float,
     val components: List<MeasuredComponent>,
     val isFooter: Boolean = false,
 ) {
     val key = "${chapterId.toString().length}:$chapterId:$index"
-    val progress = if (count == 1) 1f else index.toFloat() / (count - 1)
 }
 
 @Composable
@@ -90,12 +92,18 @@ internal fun FlipContent(
     val hasFooter = footer != null
     val pages = remember(chapters, hasFooter) {
         chapters.flatMap { chapter ->
-            val count = chapter.pages.size + if (hasFooter) 1 else 0
+            val contentPageCount = chapter.pages.size
             buildList {
                 chapter.pages.forEachIndexed { index, components ->
-                    add(FlipPage(chapter.chapterId, index, count, components))
+                    val progress = when {
+                        // Linovelib 沿用合并前的正文进度算法，兼容已保存的进度。
+                        hasFooter -> flipReadingProgress(index, contentPageCount)
+                        contentPageCount == 1 -> 1f
+                        else -> index.toFloat() / (contentPageCount - 1)
+                    }
+                    add(FlipPage(chapter.chapterId, index, progress, components))
                 }
-                if (hasFooter) add(FlipPage(chapter.chapterId, count - 1, count, emptyList(), isFooter = true))
+                if (hasFooter) add(FlipPage(chapter.chapterId, contentPageCount, 1f, emptyList(), isFooter = true))
             }
         }
     }
@@ -103,8 +111,11 @@ internal fun FlipContent(
     val pagesByKey = remember(displayedPages) { displayedPages.associateBy(FlipPage::key) }
     val active = window.current
     val firstPage = window.previous?.let { it.pages.size + if (hasFooter) 1 else 0 } ?: 0
-    val chapterLastPage = active.pages.lastIndex + if (hasFooter) 1 else 0
-    val target = firstPage + (entryProgress.coerceIn(0f, 1f) * chapterLastPage).roundToInt()
+    val target = firstPage + if (hasFooter) {
+        flipRestoreContentPage(entryProgress, active.pages.size)
+    } else {
+        (entryProgress.coerceIn(0f, 1f) * active.pages.lastIndex).roundToInt()
+    }
     val pager = rememberPagerState(initialPage = target) { displayedPages.size }
     val snapDistance = remember(pager) {
         object : PagerSnapDistance {
@@ -129,22 +140,28 @@ internal fun FlipContent(
     var awaitingChapter by remember { mutableStateOf<Identifier.Chapter?>(active.chapterId) }
     var requestedChapter by remember { mutableStateOf<Identifier.Chapter?>(null) }
     var edgeRequest by remember { mutableStateOf<Int?>(null) }
+    var boundaryConfirmation by remember { mutableStateOf<Int?>(null) }
+    val fastChapterChange by rememberUpdatedState(settingState.fastChapterChange)
     val animated = settingState.flipAnime != MenuOptions.FlipAnimationOptions.None
     val localRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val rtl = if (mode.isVertical) mode == WriteMode.VerticalRTL else localRtl
 
     SideEffect {
         val changed = currentChapterId != active.chapterId
-        if (changed) {
-            currentChapterId = active.chapterId
-            awaitingChapter = active.chapterId.takeUnless { it == requestedChapter }
-            requestedChapter = null
-            edgeRequest = null
-        }
         val pagesChanged = displayedPages !== pages
         if (!changed && !pagesChanged) return@SideEffect
         val visible = pager.layoutInfo.visiblePagesInfo.firstOrNull { it.index == pager.currentPage }
         val anchorIndex = visible?.let { anchor -> pages.indexOfFirst { it.key == anchor.key } }
+        if (changed) {
+            currentChapterId = active.chapterId
+            // 只有 Pager 已经翻到目标章节，才保留当前可见页。
+            val alreadyVisible = requestedChapter == active.chapterId &&
+                anchorIndex?.let { pages.getOrNull(it)?.chapterId } == active.chapterId
+            awaitingChapter = active.chapterId.takeUnless { alreadyVisible }
+            requestedChapter = null
+            edgeRequest = null
+            boundaryConfirmation = null
+        }
         val position = when {
             awaitingChapter == active.chapterId -> target to 0f
             visible != null && anchorIndex != null && anchorIndex >= 0 && anchorIndex != visible.index ->
@@ -166,11 +183,52 @@ internal fun FlipContent(
         ?.takeIf { displayedPages.getOrNull(it.index)?.key == it.key }
         ?.let { pagesByKey[it.key] }
 
+    fun adjacentId(direction: Int) = if (direction < 0) latestWindow.previousId else latestWindow.nextId
+
+    fun atBoundary(direction: Int) = pager.settledPage == if (direction < 0) 0 else displayedPages.lastIndex
+
     fun requestAdjacent(direction: Int) {
         if (awaitingChapter != null || requestedChapter != null) return
-        val id = if (direction < 0) latestWindow.previousId else latestWindow.nextId
-        requestedChapter = id
+        requestedChapter = adjacentId(direction)
         adjacent(direction)
+    }
+
+    fun turnPastBoundary(direction: Int) {
+        if (!fastChapterChange && adjacentId(direction) != null) {
+            boundaryConfirmation = direction
+        } else {
+            requestAdjacent(direction)
+        }
+    }
+
+    val snackbarHost = LocalSnackbarHost.current
+    val confirmation = boundaryConfirmation
+    val boundaryMessage = stringResource(
+        if (confirmation == -1) R.string.reader_first_page else R.string.reader_last_page,
+    )
+    val boundaryAction = stringResource(
+        if (confirmation == -1) R.string.previous_chapter else R.string.next_chapter,
+    )
+    LaunchedEffect(pager, active.chapterId, confirmation, fastChapterChange) {
+        if (confirmation == null) return@LaunchedEffect
+        try {
+            if (fastChapterChange) return@LaunchedEffect
+            val destination = adjacentId(confirmation) ?: return@LaunchedEffect
+            snackbarHost.currentSnackbarData?.dismiss()
+            val result = snackbarHost.showSnackbar(
+                message = boundaryMessage,
+                actionLabel = boundaryAction,
+                duration = SnackbarDuration.Short,
+            )
+            if (result == SnackbarResult.ActionPerformed && !fastChapterChange &&
+                latestWindow.current.chapterId == active.chapterId && adjacentId(confirmation) == destination &&
+                !pager.isScrollInProgress && atBoundary(confirmation)
+            ) {
+                requestAdjacent(confirmation)
+            }
+        } finally {
+            if (boundaryConfirmation == confirmation) boundaryConfirmation = null
+        }
     }
 
     LaunchedEffect(pager) {
@@ -193,12 +251,8 @@ internal fun FlipContent(
             if (page.chapterId == current) {
                 awaitingChapter = null
                 report(current, page.progress, true)
-                val atEdge = when (edge) {
-                    -1 -> pager.settledPage == 0
-                    1 -> pager.settledPage == displayedPages.lastIndex
-                    else -> false
-                }
-                if (atEdge && edge != null) requestAdjacent(edge)
+                boundaryConfirmation?.let { if (!atBoundary(it)) boundaryConfirmation = null }
+                if (edge != null && atBoundary(edge)) turnPastBoundary(edge)
             } else {
                 val direction = when (page.chapterId) {
                     latestWindow.previousId -> -1
@@ -217,7 +271,7 @@ internal fun FlipContent(
             if (awaitingChapter != null || requestedChapter != null || pager.isScrollInProgress) continue
             val destination = pager.settledPage + direction
             if (destination !in 0 until pager.pageCount) {
-                requestAdjacent(direction)
+                turnPastBoundary(direction)
             } else if (animated) {
                 pager.animateScrollToPage(destination)
             } else {

@@ -49,7 +49,6 @@ import indi.dmzz_yyhyy.lightnovelreader.R
 import indi.dmzz_yyhyy.lightnovelreader.data.plugin.PluginMetadata
 import indi.dmzz_yyhyy.lightnovelreader.data.plugin.PluginSource
 import indi.dmzz_yyhyy.lightnovelreader.ui.home.settings.pluginmanager.horizontalPadding
-import io.nightfish.lightnovelreader.api.ApiCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -72,9 +71,9 @@ fun PluginCard(
     onClickCheckUpdate: (String) -> Unit,
     onClickShowSignatures: (String) -> Unit
 ) {
-    val enabled = pluginInfo.packageName in enabledPluginList
-    val disabledByError = isErrorDisabled && !enabled
-    val disabledByCompatibility = !ApiCompat.isSupported(pluginInfo.apiVersion)
+    val disabledByCompatibility = !pluginInfo.isApiSupported
+    val enabled = !disabledByCompatibility && pluginInfo.packageName in enabledPluginList
+    val disabledByError = !disabledByCompatibility && isErrorDisabled && !enabled
 
     var switchEnabled by remember { mutableStateOf(true) }
     var menuExpanded by remember { mutableStateOf(false) }
@@ -282,7 +281,7 @@ fun PluginCard(
                 if (disabledByCompatibility) {
                     AssistChip(
                         onClick = onClickIncompatibleAlert,
-                        label = { Text("不兼容") },
+                        label = { Text(stringResource(R.string.plugin_install_version_incompatible)) },
                         leadingIcon = {
                             Icon(
                                 painter = painterResource(R.drawable.release_alert_24px),

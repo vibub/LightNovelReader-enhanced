@@ -7,86 +7,54 @@ import org.junit.Test
 
 class GithubParserTest {
     @Test
-    fun workflowRunNotesDoNotUsePullRequestsFromOlderRuns() {
-        val workflowDocument = Jsoup.parse(
+    fun missingArtifactFallsBackToEarlierRunWithMatchingTitle() {
+        val latest = "/vibub/LightNovelReader-enhanced/actions/runs/36703513649"
+        val previous = "/vibub/LightNovelReader-enhanced/actions/runs/35198532565"
+        val workflow = Jsoup.parse(
             """
-            <a href="/vibub/LightNovelReader-enhanced/actions/runs/36703513649/workflow">工作流文件</a>
-            <h3>
-                <a href="https://github.com/vibub/LightNovelReader-enhanced/actions/runs/36703513649">
-                    <span>feat(reader): 统一正文排版并修复空白叠加与文本裁切</span>
-                </a>
-            </h3>
-            <h3>
-                <a href="https://github.com/vibub/LightNovelReader-enhanced/actions/runs/35198532565">
-                    Merge pull request #1 from dmzz-yyhyy/refactoring
-                </a>
-            </h3>
+            <a href="$latest/workflow">工作流文件</a>
+            <h3><a href="https://github.com$latest">最新构建</a></h3>
+            <a href="$latest">同一次构建</a>
+            <h3><a href="$previous">仍有产物的构建</a></h3>
             """.trimIndent()
         )
-        val workflowRunLink = GithubParser.workflowRunLink(workflowDocument)!!
-        assertEquals(
-            "https://github.com/vibub/LightNovelReader-enhanced/actions/runs/36703513649",
-            workflowRunLink.attr("href")
-        )
-        assertEquals(
-            "/vibub/LightNovelReader-enhanced/actions/runs/36703513649",
-            GithubParser.workflowRunLink(
-                Jsoup.parse("""<a href="/vibub/LightNovelReader-enhanced/actions/runs/36703513649">旧版链接</a>""")
-            )?.attr("href")
-        )
-        assertNull(GithubParser.workflowRunLink(Jsoup.parse("<html></html>")))
-        val workflowRunTitle = workflowRunLink.text()
-        assertNull(GithubParser.workflowRunPullRequestId(workflowRunTitle))
-        assertEquals("1", GithubParser.workflowRunPullRequestId("Merge pull request #1 from dmzz-yyhyy/refactoring"))
-
-        val runDocument = Jsoup.parse(
-            """<a href="/vibub/LightNovelReader-enhanced/commit/ded081de679499ee005322463272c929444da03a">ded081d</a>"""
-        )
-        assertEquals(
-            "/vibub/LightNovelReader-enhanced/commit/ded081de679499ee005322463272c929444da03a",
-            GithubParser.workflowRunCommitHref(runDocument)
-        )
-    }
-
-    @Test
-    fun pullRequestNotesRejectPlaceholderInsteadOfReadingLaterComments() {
-        val prDocument = Jsoup.parse(
-            """
-            <div class="js-comment-body markdown-body">
-                <p class="color-fg-muted"><em> No description provided. </em></p>
-            </div>
-            <div class="js-comment-body markdown-body"><p>自动审查评论，不是更新日志</p></div>
-            """.trimIndent()
-        )
-        assertNull(GithubParser.pullRequestReleaseNotes(prDocument))
-        assertNull(GithubParser.pullRequestReleaseNotes(Jsoup.parse("<div class='js-comment-body'></div>")))
-        assertEquals(
-            "更新内容",
-            GithubParser.pullRequestReleaseNotes(Jsoup.parse("<div class='js-comment-body'><p>更新内容</p></div>"))
-        )
-    }
-
-    @Test
-    fun commitNotesPreserveTitleBodyAndNestedListIndentation() {
-        val commitDocument = Jsoup.parse(
-            """
-            <div class="CommitHeader-module__commitMessageContainer__Nj8bH">
-                <span class="ws-pre-wrap"><div>feat(reader): 统一正文排版</div></span>
-                <span class="extended-commit-description-container">
-                  - 统一段距
-                    - 保留小节留白
-                  - 修复文本裁切
-                </span>
-            </div>
-            """.trimIndent()
-        )
-        assertEquals(
-            "本次 CI 构建来源提交 `ded081d`: \n\nfeat(reader): 统一正文排版\n\n- 统一段距\n  - 保留小节留白\n- 修复文本裁切",
-            GithubParser.commitReleaseNotes(
-                commitDocument,
-                "/vibub/LightNovelReader-enhanced/commit/ded081de679499ee005322463272c929444da03a"
+        val visited = mutableListOf<String>()
+        val result = GithubParser.findCIArtifact(workflow) { run ->
+            visited.add(run.path)
+            if (run.path == latest) return@findCIArtifact null
+            Jsoup.parse(
+                """<table><tr><td><a href="${run.path}/LightNovelReader-1.3.3-10303018-release.zip">下载</a></td></tr></table>""",
+                "https://nightly.link${run.path}"
             )
+        }
+        assertEquals(listOf(latest, previous), visited)
+        assertEquals(GithubParser.CIRun(previous, "仍有产物的构建"), result?.first)
+        assertEquals(10303018, result?.second?.version)
+    }
+
+    @Test
+    fun workflowRunArtifactSelectsVersionedReleaseArchiveFromTheSameRun() {
+        val run = "/vibub/LightNovelReader-enhanced/actions/runs/36703513649"
+        val document = Jsoup.parse(
+            """
+            <table>
+                <tr><td><a href="$run/mapping.zip">mapping</a></td></tr>
+                <tr><td><a href="$run/LightNovelReader-1.3.3-10303018-debug.zip">debug</a></td></tr>
+                <tr><td><a href="${run}0/LightNovelReader-1.3.4-10304000-release.zip">other run</a></td></tr>
+                <tr><td><a href="$run/LightNovelReader-1.3.3-10303018-release.zip">download</a></td></tr>
+            </table>
+            """.trimIndent(),
+            "https://nightly.link$run"
         )
+        assertEquals(
+            GithubParser.CIArtifact(
+                10303018,
+                "1.3.3",
+                "https://nightly.link$run/LightNovelReader-1.3.3-10303018-release.zip"
+            ),
+            GithubParser.workflowRunArtifact(document, run)
+        )
+        assertNull(GithubParser.workflowRunArtifact(document, "${run}1"))
     }
 
     @Test

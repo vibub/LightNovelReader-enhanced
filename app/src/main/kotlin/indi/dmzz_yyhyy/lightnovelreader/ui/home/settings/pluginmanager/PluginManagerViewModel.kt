@@ -42,6 +42,7 @@ class PluginManagerViewModel @Inject constructor(
     val snackbarFlow = _snackbarFlow.asSharedFlow()
 
     fun onClickEnabledSwitch(pluginInfo: PluginMetadata) {
+        if (!pluginInfo.isApiSupported) return
         viewModelScope.launch(Dispatchers.IO) {
             val currentList = enabledPluginUserData.getOrDefault(emptyList())
             if (currentList.contains(pluginInfo.packageName)) {

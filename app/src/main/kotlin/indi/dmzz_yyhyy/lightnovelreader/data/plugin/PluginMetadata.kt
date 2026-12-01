@@ -1,5 +1,6 @@
 package indi.dmzz_yyhyy.lightnovelreader.data.plugin
 
+import io.nightfish.lightnovelreader.api.ApiCompat
 import io.nightfish.lightnovelreader.api.plugin.Plugin
 import kotlinx.serialization.Serializable
 
@@ -17,6 +18,8 @@ data class PluginMetadata(
     val hasSignature: Boolean,
     val source: PluginSource = PluginSource.LocalPackage
 ) {
+    val isApiSupported: Boolean get() = ApiCompat.isSupported(apiVersion)
+
     companion object {
         fun parse(plugin: Plugin, packageName: String, hasSignature: Boolean) =
             PluginMetadata(

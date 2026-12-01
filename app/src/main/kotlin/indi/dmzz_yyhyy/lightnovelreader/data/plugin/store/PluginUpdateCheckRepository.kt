@@ -63,6 +63,7 @@ class PluginUpdateCheckRepository @Inject constructor(
                     StorePlugin.serializer(),
                     json.parseToJsonElement(body).jsonObject["plugin"]!!
                 )
+                if (!storePlugin.canInstallOnHost) return@forEach
                 val remoteVersionCode = storePlugin.release.versionCode ?: return@forEach
                 if (remoteVersionCode > meta.version) {
                     Log.d(

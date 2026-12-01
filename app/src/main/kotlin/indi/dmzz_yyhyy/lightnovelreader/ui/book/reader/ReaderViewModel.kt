@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.github.michaelbull.result.Err
 import com.github.michaelbull.result.Result
 import com.github.michaelbull.result.get
+import com.github.michaelbull.result.getError
 import com.github.michaelbull.result.map
 import com.github.michaelbull.result.onOk
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -278,12 +279,27 @@ class ReaderViewModel @Inject constructor(
                 }
             }
         }
-        if (promoted != null) return
+        if (promoted == null) loadCurrentChapter(bookId, chapterId, visit)
+    }
+
+    fun retryChapter(chapterId: Identifier.Chapter, visit: Long) {
+        val bookId = uiState.bookId ?: return
+        if (chapterId != uiState.chapterId || visit != visitId ||
+            uiState.currentChapterContent?.getError() == null
+        ) return
+        // 只重试正文请求，保留本次进入章节时的恢复方式和阅读位置。
+        currentChapterContentJob?.cancel()
+        _uiState.currentChapterContent = null
+        loadCurrentChapter(bookId, chapterId, visit)
+    }
+
+    private fun loadCurrentChapter(bookId: Identifier.Book, chapterId: Identifier.Chapter, visit: Long) {
         currentChapterContentJob = viewModelScope.launch {
             bookRepository.getChapterContentFlow(chapterId, bookId, WebDataSourcePriority.High)
                 .mapToContentUiState()
                 .flowOn(Dispatchers.IO)
                 .collect { result ->
+                    if (visit != visitId || uiState.bookId != bookId || uiState.chapterId != chapterId) return@collect
                     Snapshot.withMutableSnapshot {
                         _uiState.currentChapterContent = result
                         result.onOk { updateAdjacentChapters(it) }

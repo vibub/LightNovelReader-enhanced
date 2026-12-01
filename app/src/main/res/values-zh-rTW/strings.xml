@@ -578,7 +578,8 @@
     <string name="plugin_install_invalid_missing_annotation">無效的外掛：未包含有效 @Plugin 註解\n請重新選擇一個 .lnrp 外掛安裝檔案。</string>
     <string name="plugin_install_invalid_missing_api_version">無效的外掛：缺少 apiVersion</string>
     <string name="plugin_install_version_incompatible">外掛版本不相容</string>
-    <string name="plugin_api_incompatible">此外掛基於舊版本的 LightNovelReader 建置，與目前版本不相容。更新外掛可能可以解決此問題。</string>
+    <string name="plugin_api_incompatible">此外掛與目前版本的 LightNovelReader 不相容，請安裝相容版本的外掛。</string>
+    <string name="plugin_store_api_version_unknown">商店未標明此外掛所需的 API 版本。</string>
     <string name="plugin_install_cancelled">安裝已取消</string>
     <string name="plugin_install_failed_with_reason">安裝失敗：%1$s</string>
     <string name="plugin_error_unsupported_api">不支援的 API 版本 %1$d，目前版本為 %2$d</string>

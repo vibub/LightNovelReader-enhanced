@@ -7,11 +7,14 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -100,6 +103,7 @@ fun ChapterContent(
     changeIsImmersive: () -> Unit,
     onClickPrevChapter: () -> Unit,
     onClickNextChapter: () -> Unit,
+    onRetryChapter: (Identifier.Chapter, Long) -> Unit,
     onReadingProgress: (Identifier.Chapter, Long, Float, Boolean, ScrollReadingAnchor?) -> Unit,
     onClickChapterComments: ((ChapterEndContext) -> Unit)? = null,
 ) {
@@ -150,8 +154,9 @@ fun ChapterContent(
             val activeChapters by rememberUpdatedState(chapters)
             for (chapter in chapters) {
                 key(layouter, chapter) {
-                    LaunchedEffect(Unit) {
-                        if (chapter in layouts) return@LaunchedEffect
+                    val hasLayoutResult = chapter in layouts
+                    LaunchedEffect(hasLayoutResult) {
+                        if (hasLayoutResult) return@LaunchedEffect
                         val result = try {
                             Ok(withContext(Dispatchers.Default) {
                                 val components = if (chapter.title.isBlank()) {
@@ -181,10 +186,12 @@ fun ChapterContent(
 
         val measured = current?.let { layouts[it] }
         val layout = measured?.get()
-        val error = uiState.currentChapterContent?.getError() ?: measured?.getError()
+        val contentFailed = uiState.currentChapterContent?.getError() != null
+        val layoutFailed = measured?.getError() != null
+        val failed = contentFailed || layoutFailed
+        val visitId = uiState.chapterVisitId
         val ready = current != null && layout != null && uiState.entryReady
         if (ready) {
-            val visitId = uiState.chapterVisitId
             val continuous = if (flip) settingState.fastChapterChange else settingState.isUsingContinuousScrolling
             val window = ChapterLayoutWindow(
                 previous = previous?.takeIf { continuous }?.let { layouts[it]?.get() },
@@ -234,7 +241,7 @@ fun ChapterContent(
                 detectTapGestures { toggleImmersive() }
             }
         }
-        AnimatedVisibility(!ready && error == null, enter = fadeIn(), exit = fadeOut()) {
+        AnimatedVisibility(!ready && !failed, enter = fadeIn(), exit = fadeOut()) {
             Box(Modifier
                 .fillMaxSize()
                 .then(tapToToggleImmersive)
@@ -242,8 +249,17 @@ fun ChapterContent(
                 ChapterContentLoading(mode, style)
             }
         }
-        AnimatedVisibility(!ready && error != null, enter = fadeIn(), exit = fadeOut()) {
-            ChapterContentError(tapToToggleImmersive)
+        val chapterId = uiState.chapterId
+        AnimatedVisibility(failed, enter = fadeIn(), exit = fadeOut()) {
+            ChapterContentError(tapToToggleImmersive, retryEnabled = failed) {
+                if (chapterId != null && uiState.chapterId == chapterId && uiState.chapterVisitId == visitId) {
+                    if (contentFailed) {
+                        onRetryChapter(chapterId, visitId)
+                    } else if (current != null && layouts[current]?.getError() != null) {
+                        layouts.remove(current)
+                    }
+                }
+            }
         }
     }
 }
@@ -361,12 +377,20 @@ private fun ChapterContentLoading(mode: WriteMode, style: ReaderStyle) {
 }
 
 @Composable
-private fun ChapterContentError(modifier: Modifier = Modifier) {
-    Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+private fun ChapterContentError(modifier: Modifier, retryEnabled: Boolean, onRetry: () -> Unit) {
+    Column(
+        modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         Text(
             text = stringResource(R.string.error_chapter_content_generic),
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.secondary,
+            textAlign = TextAlign.Center,
         )
+        Button(onClick = onRetry, enabled = retryEnabled) {
+            Text(stringResource(R.string.retry))
+        }
     }
 }

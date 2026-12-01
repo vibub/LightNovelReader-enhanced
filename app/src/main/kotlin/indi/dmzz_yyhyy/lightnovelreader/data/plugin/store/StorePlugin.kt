@@ -1,5 +1,6 @@
 package indi.dmzz_yyhyy.lightnovelreader.data.plugin.store
 
+import io.nightfish.lightnovelreader.api.ApiCompat
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -17,6 +18,10 @@ data class StorePlugin(
     val download: Download,
     val changelog: String = ""
 ) {
+    // 商店未标注版本时，仍在安装阶段校验 APK 清单。
+    val canInstallOnHost: Boolean
+        get() = compatibility.targetApi?.let { ApiCompat.isSupported(it) } ?: true
+
     @Serializable
     data class Compatibility(
         @SerialName("target_api") val targetApi: Int? = null

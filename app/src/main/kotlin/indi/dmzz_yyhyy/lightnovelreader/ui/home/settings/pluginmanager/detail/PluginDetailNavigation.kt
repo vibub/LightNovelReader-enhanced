@@ -33,7 +33,7 @@ fun NavEntryScope.settingsPluginManagerDetailDestination() {
         val pluginId = navBackStackEntry.id
         val plugin = viewModel.pluginList.find { it.packageName == pluginId }
         val enabledPluginList by viewModel.enabledPluginFlow.collectAsStateWithLifecycle(emptyList())
-        val enabled = enabledPluginList.contains(pluginId)
+        val enabled = plugin?.isApiSupported == true && enabledPluginList.contains(pluginId)
 
         val restartToApply = stringResource(R.string.restart_to_apply_changes)
         val restartString = stringResource(R.string.restart)

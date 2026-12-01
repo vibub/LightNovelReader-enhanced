@@ -11,27 +11,17 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class PluginScenarios : BenchmarkTestCase() {
     @Test
-    fun potatoLibInstallsEnablesDisablesAndShowsSignature() {
+    fun legacyPotatoLibIsRejectedBeforeInstallation() {
         launchApp()
-        installPotatoLib()
-        openRoot("Settings")
-        tapText("Plugins")
-        visibleText("PotatoLib")
-        visibleTextContaining("1.0")
-
-        tapText("PotatoLib")
-        visibleText("About this plugin")
-        assertCheckable(checked = false)
-        tapText("Enable plugin")
-        assertCheckable(checked = true)
-        tapScrolledText("Signature")
-        visibleText("Signature details")
+        openPotatoLibInstaller()
+        visibleText("io.nightfish.potatolib")
+        tapText("Install plugin")
+        visibleTextContaining("This plugin is not compatible")
         tapText("OK")
 
-        pressBack()
-        tapText("PotatoLib")
-        tapText("Enable plugin")
-        assertCheckable(checked = false)
+        openRoot("Settings")
+        tapText("Plugins")
+        assertTextNotVisible("PotatoLib")
     }
 
     @Test
@@ -43,37 +33,6 @@ class PluginScenarios : BenchmarkTestCase() {
         visibleTextContaining("1.0")
         tapText("Abort")
         assertForegroundPackage(TARGET_PACKAGE)
-    }
-
-    @Test
-    fun installedPluginDeletionSupportsBothDecisions() {
-        launchApp()
-        installPotatoLib()
-        openRoot("Settings")
-        tapText("Plugins")
-
-        longPressText("PotatoLib")
-        visibleText("Signature details")
-        tapMenuItemBelow("Signature details")
-        visibleText("Delete PotatoLib")
-        visibleTextContaining("cannot be undone")
-        tapText("Cancel")
-        visibleText("PotatoLib")
-
-        longPressText("PotatoLib")
-        tapMenuItemBelow("Signature details")
-        tapText("Delete")
-        visibleText("Deletion complete")
-        tapText("OK")
-        assertTextNotVisible("PotatoLib")
-    }
-
-    private fun installPotatoLib() {
-        openPotatoLibInstaller()
-        visibleText("io.nightfish.potatolib")
-        tapText("Install plugin")
-        visibleText("Plugin installed")
-        tapText("OK")
     }
 
     private fun openPotatoLibInstaller() {

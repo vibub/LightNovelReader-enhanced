@@ -57,7 +57,7 @@ import indi.dmzz_yyhyy.lightnovelreader.ui.LocalNavigator
 import indi.dmzz_yyhyy.lightnovelreader.ui.navigation.NavEntryScope
 import indi.dmzz_yyhyy.lightnovelreader.ui.navigation.Navigator
 import indi.dmzz_yyhyy.lightnovelreader.ui.navigation.overlay.overlayEntry
-import io.nightfish.lightnovelreader.api.ApiCompat
+import io.nightfish.lightnovelreader.api.ApiMetadata
 import io.nightfish.lightnovelreader.api.Route
 
 fun NavEntryScope.pluginStoreInstallBottomSheet() {
@@ -177,7 +177,7 @@ private fun PluginContent(
     var descriptionExpanded by remember { mutableStateOf(false) }
 
     val targetApi = plugin.compatibility.targetApi
-    val isCompatible = targetApi == null || ApiCompat.isSupported(targetApi)
+    val canInstall = plugin.canInstallOnHost
     val progressAnim by animateFloatAsState(
         targetValue = downloadProgress,
         animationSpec = tween(durationMillis = 500, easing = FastOutSlowInEasing),
@@ -327,6 +327,16 @@ private fun PluginContent(
         }
     }
 
+    if (targetApi == null || !canInstall) {
+        Text(
+            text = if (targetApi == null) stringResource(R.string.plugin_store_api_version_unknown)
+            else stringResource(R.string.plugin_error_unsupported_api, targetApi, ApiMetadata.API_VERSION),
+            style = typography.bodyMedium,
+            color = if (canInstall) colorScheme.onSurfaceVariant else colorScheme.error
+        )
+        Spacer(Modifier.height(8.dp))
+    }
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -347,7 +357,7 @@ private fun PluginContent(
                     ?.sum()
         )
         val buttonText = when {
-            !isCompatible -> stringResource(R.string.plugin_disabled)
+            !canInstall -> stringResource(R.string.plugin_disabled)
             downloading -> stringResource(
                 R.string.plugin_store_download_progress,
                 (downloadProgress * 100).toInt()
@@ -359,12 +369,12 @@ private fun PluginContent(
 
         Button(
             onClick = if (downloading) ({}) else onInstall,
-            enabled = !downloading && isCompatible,
+            enabled = !downloading && canInstall,
             modifier = Modifier
                 .weight(if (downloading) 2f else 1f)
                 .height(46.dp),
             shape = RoundedCornerShape(12.dp),
-            colors = if (!isCompatible) ButtonDefaults.buttonColors(
+            colors = if (!canInstall) ButtonDefaults.buttonColors(
                 disabledContainerColor = colorScheme.error.copy(alpha = 0.38f),
                 disabledContentColor = colorScheme.onError
             ) else ButtonDefaults.buttonColors(containerColor = colorScheme.primary)

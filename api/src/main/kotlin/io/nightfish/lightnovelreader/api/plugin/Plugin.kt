@@ -16,9 +16,9 @@ package io.nightfish.lightnovelreader.api.plugin
  *
  * @property apiVersion 插件编译和运行所依赖的宿主 API 版本
  *
- * 插件安装与运行时会验证该字段：
- * - 同组，且 `apiVersion <= 宿主版本` 时兼容
- * - 不同组，或高于宿主版本时视为不兼容
+ * 此字段应使用编译所依赖 API 的 [io.nightfish.lightnovelreader.api.ApiMetadata.API_VERSION]。
+ * 从 API 5 起，插件的应用清单还必须包含整数型 `lnr_plugin_api_version`，其值须与此字段一致；
+ * 入口注解处理器会自动生成这项元数据。宿主在加载插件类之前检查清单声明。
  */
 @Target(AnnotationTarget.CLASS)
 @Retention(AnnotationRetention.RUNTIME)

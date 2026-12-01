@@ -69,6 +69,7 @@ class PluginStoreInstallViewModel @Inject constructor(
     }
 
     fun install(plugin: StorePlugin) {
+        if (!plugin.canInstallOnHost) return
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 withContext(Dispatchers.Main) {

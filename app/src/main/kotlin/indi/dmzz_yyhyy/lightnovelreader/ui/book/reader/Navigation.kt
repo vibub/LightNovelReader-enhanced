@@ -57,6 +57,7 @@ fun NavEntryScope.bookReaderDestination() {
             onClickPrevChapter = viewModel::prevChapter,
             onClickNextChapter = viewModel::nextChapter,
             onChangeChapter = { viewModel.changeChapter(it) },
+            onRetryChapter = viewModel::retryChapter,
             onReadingProgress = viewModel::updateReadingProgress,
             flushReadingProgress = viewModel::flushReadingProgress,
             onClickReaderStyleSettings = navigator::navigateToSettingsReaderStyleDestination,

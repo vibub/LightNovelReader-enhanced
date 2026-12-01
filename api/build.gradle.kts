@@ -67,7 +67,7 @@ afterEvaluate {
 
                 groupId = "io.nightfish.lightnovelreader"
                 artifactId = "api"
-                version = "0.4-SNAPSHOT"
+                version = "0.5-SNAPSHOT"
             }
         }
 
