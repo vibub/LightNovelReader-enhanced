@@ -6,12 +6,18 @@ class PluginClassLoader(
     dexPath: String,
     librarySearchPath: String?,
     parent: ClassLoader?,
-    private val sharedPrefixes: List<String> = DEFAULT_SHARED_PREFIXES
+    private val sharedPrefixes: List<String> = DEFAULT_SHARED_PREFIXES,
+    private val isolatedPrefixes: List<String> = emptyList(),
+    private val parentOnlyPrefixes: List<String> = emptyList(),
 ) : PathClassLoader(dexPath, librarySearchPath, parent) {
 
     @Throws(ClassNotFoundException::class)
     override fun loadClass(name: String, resolve: Boolean): Class<*> {
         findLoadedClass(name)?.let { return it }
+        if (isolatedPrefixes.any(name::startsWith)) return findClass(name)
+        if (parentOnlyPrefixes.any(name::startsWith)) {
+            return parent?.loadClass(name) ?: throw ClassNotFoundException(name)
+        }
 
         if (sharedPrefixes.any { name.startsWith(it) }) {
             val p = parent

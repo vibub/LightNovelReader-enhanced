@@ -16,6 +16,10 @@ sealed class PluginInstallError(message: String) : Error(message) {
 
     class MissingApiVersion : PluginInstallError("Missing or invalid lnr_plugin_api_version in plugin manifest")
 
+    class UnsupportedPluginAbi(cause: Throwable? = null) : PluginInstallError("Unsupported plugin ABI") {
+        init { if (cause != null) initCause(cause) }
+    }
+
     class InconsistentApiVersion(manifestApi: Int, annotationApi: Int) :
         PluginInstallError("Plugin manifest API version $manifestApi differs from annotation API version $annotationApi")
 }

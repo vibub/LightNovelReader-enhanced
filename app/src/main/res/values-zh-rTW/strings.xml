@@ -579,6 +579,7 @@
     <string name="plugin_install_invalid_missing_api_version">無效的外掛：缺少 apiVersion</string>
     <string name="plugin_install_version_incompatible">外掛版本不相容</string>
     <string name="plugin_api_incompatible">此外掛與目前版本的 LightNovelReader 不相容，請安裝相容版本的外掛。</string>
+    <string name="plugin_load_failed">無法載入外掛，請嘗試重新啟動應用程式或更新外掛。</string>
     <string name="plugin_store_api_version_unknown">商店未標明此外掛所需的 API 版本。</string>
     <string name="plugin_install_cancelled">安裝已取消</string>
     <string name="plugin_install_failed_with_reason">安裝失敗：%1$s</string>

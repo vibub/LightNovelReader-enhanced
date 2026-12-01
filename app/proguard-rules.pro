@@ -71,6 +71,8 @@
 -keep public class ** implements io.nightfish.lightnovelreader.api.** { public protected *; }
 -keep public class ** extends io.nightfish.lightnovelreader.api.** { public protected *; }
 -keep,includedescriptorclasses class io.nightfish.lightnovelreader.api.** { *; }
+# 旧 SDK DEX 在宿主 R8 构建之外生成，跨类加载器引用的类型与成员必须保持原名。
+-keep,includedescriptorclasses class io.nightfish.lightnovelreader.legacy.contract.** { *; }
 # Kotlin
 -keep, includedescriptorclasses class kotlin.** { *; }
 -keep, includedescriptorclasses class kotlinx.** { *; }

@@ -25,7 +25,7 @@ android {
         minSdk = 24
         targetSdk = 37
         // 版本号为x.y.z则versionCode为x*1000000+y*10000+z*1000+debug版本号(开发需要时迭代, 三位数)
-        versionCode = 1_03_03_019
+        versionCode = 1_03_03_020
         versionName = "1.3.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -113,7 +113,39 @@ android {
     }
 }
 
+val legacyPluginDex by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+}
+
+abstract class PrepareLegacyPluginRuntime : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val runtimeArchive: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun copyRuntime() {
+        runtimeArchive.singleFile.copyTo(
+            outputDirectory.file("legacy-plugin-api4.jar").get().asFile,
+            overwrite = true,
+        )
+    }
+}
+
 androidComponents {
+    onVariants { variant ->
+        val prepare = tasks.register<PrepareLegacyPluginRuntime>(
+            "prepare${variant.name.replaceFirstChar { it.uppercaseChar() }}LegacyPluginRuntime"
+        ) {
+            runtimeArchive.from(legacyPluginDex)
+            outputDirectory.set(layout.buildDirectory.dir("generated/legacyPluginRuntime/${variant.name}"))
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(prepare, PrepareLegacyPluginRuntime::outputDirectory)
+    }
+
     onVariants(selector().withBuildType("perf")) { variant ->
         variant.sources.res?.addStaticSourceDirectory("src/debug/res")
     }
@@ -222,6 +254,8 @@ dependencies {
     implementation(libs.aboutlibraries.compose.m3)
     // LNR API
     implementation(project(":api"))
+    implementation(project(":legacy-plugin-api4-contract"))
+    legacyPluginDex(project(path = ":legacy-plugin-api4", configuration = "legacyPluginDex"))
     implementation(project(":ktor-browser"))
     implementation(libs.dom4j)
     implementation(libs.kotlin.result)

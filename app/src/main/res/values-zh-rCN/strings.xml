@@ -585,6 +585,7 @@
     <string name="plugin_install_invalid_missing_api_version">无效的插件：缺少 apiVersion</string>
     <string name="plugin_install_version_incompatible">插件版本不兼容</string>
     <string name="plugin_api_incompatible">该插件与当前版本的 LightNovelReader 不兼容，请安装兼容版本的插件。</string>
+    <string name="plugin_load_failed">无法加载插件，请尝试重新启动应用或更新插件。</string>
     <string name="plugin_store_api_version_unknown">商店未标注该插件所需的 API 版本。</string>
     <string name="plugin_install_cancelled">安装已取消</string>
     <string name="plugin_install_failed_with_reason">安装失败：%1$s</string>

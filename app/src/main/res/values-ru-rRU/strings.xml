@@ -566,6 +566,7 @@
     <string name="plugin_install_invalid_missing_api_version">Invalid plugin: missing apiVersion</string>
     <string name="plugin_install_version_incompatible">Plugin version incompatible</string>
     <string name="plugin_api_incompatible">Этот плагин несовместим с текущей версией LightNovelReader. Установите совместимую версию плагина.</string>
+    <string name="plugin_load_failed">Не удалось загрузить плагин. Попробуйте перезапустить приложение или обновить плагин.</string>
     <string name="plugin_store_api_version_unknown">В магазине не указано, какая версия API требуется этому плагину.</string>
     <string name="plugin_install_cancelled">Installation cancelled</string>
     <string name="plugin_install_failed_with_reason">Installation failed: %1$s</string>

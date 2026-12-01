@@ -9,10 +9,9 @@ object ApiMetadata {
     /**
      * 宿主当前支持的API版本
      *
-     * ABI 不兼容时递增。API 5 使用类型化标识符、新的内容渲染契约与 Navigation 3，
-     * 不与先前发布的 API 4 二进制兼容。
+     * 与上游保持 API 4。宿主还需根据现代接口或旧接口的实际二进制契约判断兼容性。
      *
      * @since Api 2
      */
-    const val API_VERSION: Int = 5
+    const val API_VERSION: Int = 4
 }

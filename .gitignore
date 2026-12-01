@@ -25,6 +25,8 @@ local.properties
 /compiler/build/**
 /ktor-browser/build/**
 /app-compiler/build/**
+/legacy-plugin-api4/build/
+/legacy-plugin-api4-contract/build/
 /build/**
 /artifacts/
 

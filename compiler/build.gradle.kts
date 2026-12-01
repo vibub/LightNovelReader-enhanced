@@ -32,7 +32,7 @@ publishing {
             from(components["java"])
             groupId = "io.nightfish.lightnovelreader"
             artifactId = "compiler"
-            version = "0.5-SNAPSHOT"
+            version = "0.4-SNAPSHOT"
         }
     }
 

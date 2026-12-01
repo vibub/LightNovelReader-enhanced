@@ -71,6 +71,25 @@ class WebBookDataSourceManager @Inject constructor(
         webDataSourceItemListMap[packageName] = items
     }
 
+    internal fun registerLegacyPluginSources(
+        packageName: String,
+        sources: List<Pair<WebBookDataSource, WebDataSourceItem>>,
+    ) {
+        val items = sources.map { it.second }
+        val ids = items.map { it.id }.toSet()
+        require(ids.size == items.size && _webDataSourceItems.none { it.id in ids }) {
+            "Legacy data source ID is already registered"
+        }
+        webDataSourceItemListMap[packageName] = items
+        try {
+            sources.forEach { (source, item) -> registerWebDataSource(source, item) }
+        } catch (failure: Throwable) {
+            kotlin.runCatching { unloadWebDataSourcesFromClassLoader(packageName) }
+                .exceptionOrNull()?.let(failure::addSuppressed)
+            throw failure
+        }
+    }
+
     fun <T : WebBookDataSource> loadWebDataSourceFromClass(
         clazz: Class<T>,
         injector: PluginInjector

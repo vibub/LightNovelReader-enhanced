@@ -19,9 +19,13 @@ import com.github.michaelbull.result.onErr
 import com.github.michaelbull.result.runCatching
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dalvik.system.PathClassLoader
+import indi.dmzz_yyhyy.lightnovelreader.R
 import indi.dmzz_yyhyy.lightnovelreader.data.plugin.injector.PluginInjector
 import indi.dmzz_yyhyy.lightnovelreader.data.plugin.install.InstallState
 import indi.dmzz_yyhyy.lightnovelreader.data.plugin.install.PluginInstallError
+import indi.dmzz_yyhyy.lightnovelreader.data.plugin.legacy.LegacyPluginEntry
+import indi.dmzz_yyhyy.lightnovelreader.data.plugin.legacy.LegacyPluginLoader
+import indi.dmzz_yyhyy.lightnovelreader.data.plugin.legacy.LegacyWebDataSource
 import indi.dmzz_yyhyy.lightnovelreader.data.userdata.UserDataRepository
 import indi.dmzz_yyhyy.lightnovelreader.data.web.WebBookDataSourceManager
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.LinovelibApi
@@ -31,17 +35,21 @@ import indi.dmzz_yyhyy.lightnovelreader.utils.classLoader
 import indi.dmzz_yyhyy.lightnovelreader.utils.getApkSignatures
 import indi.dmzz_yyhyy.lightnovelreader.utils.isSignatureMatch
 import io.nightfish.lightnovelreader.api.ApiCompat
+import io.nightfish.lightnovelreader.api.identifier.Identifier
 import io.nightfish.lightnovelreader.api.plugin.LightNovelReaderPlugin
 import io.nightfish.lightnovelreader.api.plugin.Plugin
 import io.nightfish.lightnovelreader.api.plugin.PluginConstants
 import io.nightfish.lightnovelreader.api.plugin.PluginContext
 import io.nightfish.lightnovelreader.api.userdata.UserDataPath
+import io.nightfish.lightnovelreader.api.web.WebBookDataSource
+import io.nightfish.lightnovelreader.api.web.WebDataSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.lang.annotation.IncompleteAnnotationException
 import java.util.zip.ZipFile
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -51,7 +59,8 @@ class PluginManager @Inject constructor(
     @field:ApplicationContext private val appContext: Context,
     private val webBookDataSourceManager: WebBookDataSourceManager,
     private val pluginInjector: PluginInjector,
-    userDataRepository: UserDataRepository
+    userDataRepository: UserDataRepository,
+    private val legacyPluginLoader: LegacyPluginLoader,
 ) {
     companion object {
         const val TAG = "PluginManager"
@@ -95,8 +104,10 @@ class PluginManager @Inject constructor(
     }
 
     suspend fun unloadPlugin(packageName: String) {
-        loadedPluginMap[packageName]?.onUnload()
-        mutableLoadedPluginMap.remove(packageName)
+        val instance = mutableLoadedPluginMap.remove(packageName)
+        kotlin.runCatching { instance?.onUnload() }.onFailure {
+            Log.e(TAG, "Plugin unload callback failed: $packageName", it)
+        }
         webBookDataSourceManager.unloadWebDataSourcesFromClassLoader(packageName)
         val enabledPlugins = enabledPluginsUserData.getOrDefault(emptyList()).toMutableList()
         if (packageName in enabledPlugins) {
@@ -293,7 +304,7 @@ class PluginManager @Inject constructor(
         val newPluginMetadata = readPluginEntry(plugin, packageInfo).onErr {
             emit(InstallState.Error(it))
             return@flow
-        }.get()?.first ?: return@flow
+        }.get()?.metadata ?: return@flow
 
         emit(InstallState.Start.CheckPluginInstallLegality)
         val pluginDir = getPluginDir(packageName)
@@ -409,58 +420,37 @@ class PluginManager @Inject constructor(
             Log.e(TAG, "loadPlugin($pluginPackage): ${error.message}", error)
             return Err(error)
         }
-        return readPluginEntry(plugin, packageInfo, getPluginLibsDir(pluginDir).absolutePath).andThen { pair ->
-            mutableErrorPluginMap.remove(pluginPackage)
-            require(pair.first.namespace != "lightnovelreader") { "The host namespace is reserved" }
-            require(pair.first.namespace.matches(Regex("[A-Za-z0-9_.-]+"))) { "Invalid plugin namespace" }
-            require(mutableAllPluginMetadataList.none { it.packageName != pluginPackage && it.namespace == pair.first.namespace }) { "Plugin namespace is already in use" }
-            val pluginClazz = pair.second
-            val pluginContext = PluginContext(
-                namespace = pair.first.namespace,
-                packageName = packageInfo.packageName,
-                dataDir = getPluginDataDir(pluginDir),
-                pluginFile = plugin,
-                assetDir = getPluginAssetDir(pluginDir)
-            )
-            val instance = pluginInjector.providePlugin(
-                pluginClazz,
-                pluginContext
-            )
-                ?: return@andThen Err(Error("Failed to create instance of plugin class: ${pluginClazz.name}"))
-            instance.onLoad()
-
-            val classLoader = instance.javaClass.classLoader
-            if (classLoader !is PathClassLoader) return@andThen Err(Error("Failed to get DexClassLoader from plugin instance, got: ${classLoader?.javaClass?.name}"))
-            val webDataSourceClassNames = packageInfo.applicationInfo?.metaData
-                ?.getString("lnr_web_data_source")
-                ?.split(";")
-                ?.filter { it.isNotEmpty() }
-                ?: emptyList()
+        return readPluginEntry(plugin, packageInfo, getPluginLibsDir(pluginDir).absolutePath).andThen { entry ->
             runCatching {
-                webBookDataSourceManager.loadWebDataSourcesFromClassLoader(
-                    classLoader,
-                    pluginInjector,
-                    pluginPackage,
-                    pair.first.namespace,
-                    webDataSourceClassNames
-                )
-            }.onErr {
-                markPluginError(pluginPackage, it.message.toString())
-                unloadPlugin(pluginPackage)
-                return@andThen Err(it)
+                val metadata = entry.metadata
+                if (pluginPackage in mutableLoadedPluginMap) return@runCatching metadata
+                mutableErrorPluginMap.remove(pluginPackage)
+                validateNamespace(metadata)
+                val classes = packageInfo.webDataSourceClassNames()
+                val instance = if (entry.legacy != null) {
+                    loadLegacyPlugin(entry.legacy, classes, metadata, pluginDir, plugin)
+                } else {
+                    loadModernPlugin(entry, classes, pluginDir, plugin)
+                }
+                mutableLoadedPluginMap[pluginPackage] = instance
+                val index = mutableAllPluginMetadataList.indexOfFirst { it.packageName == pluginPackage }
+                if (index >= 0) {
+                    val previous = mutableAllPluginMetadataList[index]
+                    mutableAllPluginMetadataList[index] = metadata.copy(source = previous.source)
+                }
+                metadata
             }
-
-            mutableLoadedPluginMap[pluginPackage] = instance
-            return@andThen Ok(pair.first)
         }.onErr { error ->
             Log.e(
                 TAG,
                 "loadPlugin($pluginPackage) failed: ${error.message ?: error.toString()}",
                 error
             )
-            if (error !is PluginInstallError) {
-                markPluginError(pluginPackage, error.toString())
+            val messageRes = when (error) {
+                is PluginInstallError -> R.string.plugin_api_incompatible
+                else -> R.string.plugin_load_failed
             }
+            markPluginError(pluginPackage, appContext.getString(messageRes))
         }
     }
 
@@ -470,34 +460,155 @@ class PluginManager @Inject constructor(
         mutableAllPluginMetadataList.removeAll { it.packageName == packageName }
     }
 
+    private data class PluginEntry(
+        val metadata: PluginMetadata,
+        val entryClass: Class<*>,
+        val legacy: LegacyPluginEntry? = null,
+    )
+
+    private fun PackageInfo.webDataSourceClassNames() = applicationInfo?.metaData
+        ?.getString("lnr_web_data_source")?.split(';').orEmpty().filter(String::isNotEmpty)
+
+    private fun validateNamespace(metadata: PluginMetadata) {
+        require(metadata.namespace != "lightnovelreader") { "The host namespace is reserved" }
+        require(metadata.namespace.matches(Regex("[A-Za-z0-9_.-]+"))) { "Invalid plugin namespace" }
+        require(mutableAllPluginMetadataList.none {
+            it.packageName != metadata.packageName && it.namespace == metadata.namespace
+        }) { "Plugin namespace is already in use" }
+    }
+
+    private fun loadModernPlugin(
+        entry: PluginEntry,
+        sourceClasses: List<String>,
+        pluginDir: File,
+        pluginFile: File,
+    ): LightNovelReaderPlugin {
+        val (metadata, clazz) = entry
+        val context = PluginContext(metadata.packageName, metadata.namespace, getPluginDataDir(pluginDir),
+            pluginFile, getPluginAssetDir(pluginDir))
+        val loader = clazz.classLoader as PathClassLoader
+        val instance = requireNotNull(pluginInjector.providePlugin(clazz, context)) {
+            "Failed to create instance of plugin class: ${clazz.name}"
+        }
+        try {
+            instance.onLoad()
+            webBookDataSourceManager.loadWebDataSourcesFromClassLoader(
+                loader, pluginInjector, metadata.packageName, metadata.namespace, sourceClasses,
+            )
+        } catch (failure: Throwable) {
+            kotlin.runCatching { instance.onUnload() }.exceptionOrNull()?.let(failure::addSuppressed)
+            kotlin.runCatching { webBookDataSourceManager.unloadWebDataSourcesFromClassLoader(metadata.packageName) }
+                .exceptionOrNull()?.let(failure::addSuppressed)
+            throw failure
+        }
+        return instance
+    }
+
+    private fun loadLegacyPlugin(
+        legacy: LegacyPluginEntry,
+        sourceClasses: List<String>,
+        metadata: PluginMetadata,
+        pluginDir: File,
+        pluginFile: File,
+    ): LightNovelReaderPlugin {
+        val services = legacyPluginLoader.services(metadata.packageName, getPluginDataDir(pluginDir),
+            pluginFile, getPluginAssetDir(pluginDir))
+        try {
+            val loader = checkNotNull(legacy.pluginClass.classLoader)
+            val classes = sourceClasses.map(loader::loadClass)
+            val session = legacy.runtime.open(legacy.pluginClass, classes, services)
+            try {
+                session.onLoad()
+                val sources = session.dataSources().map { dataSource ->
+                    val adapter = LegacyWebDataSource(dataSource)
+                    require(adapter.id.namespace == metadata.namespace) { "Datasource namespace must match plugin namespace" }
+                    adapter to adapter.item
+                }
+                webBookDataSourceManager.registerLegacyPluginSources(metadata.packageName, sources)
+            } catch (failure: Throwable) {
+                kotlin.runCatching { session.onUnload() }.exceptionOrNull()?.let(failure::addSuppressed)
+                throw failure
+            }
+            return object : LightNovelReaderPlugin {
+                // 不将旧版 Nav2 页面注册到宿主的 Nav3 导航图。
+                override fun onUnload() {
+                    try {
+                        session.onUnload()
+                    } finally {
+                        services.close()
+                    }
+                }
+            }
+        } catch (failure: Throwable) {
+            kotlin.runCatching { services.close() }.exceptionOrNull()?.let(failure::addSuppressed)
+            throw failure
+        }
+    }
+
     private fun readPluginEntry(
         file: File,
         packageInfo: PackageInfo,
         librarySearchPath: String? = null
-    ): Result<Pair<PluginMetadata, Class<*>>, Throwable> = runCatching {
-        // 在 ART 按新 ABI 链接插件类之前拒绝旧二进制。
-        val manifest = packageInfo.applicationInfo?.metaData
-            ?: throw PluginInstallError.MissingApiVersion()
-        val apiVersion = manifest.getInt("lnr_plugin_api_version")
-        if (apiVersion <= 0) throw PluginInstallError.MissingApiVersion()
-        if (!ApiCompat.isSupported(apiVersion)) throw PluginInstallError.PluginNotSupport(apiVersion)
-
-        val pluginClassName = manifest.getString("lnr_plugin")
-            ?: error("lnr_plugin not found in manifest meta-data of ${file.name}")
+    ): Result<PluginEntry, Throwable> = runCatching {
+        val manifest = packageInfo.applicationInfo?.metaData ?: throw PluginInstallError.MissingApiVersion()
+        val manifestApi = if (manifest.containsKey("lnr_plugin_api_version")) {
+            manifest.getInt("lnr_plugin_api_version", -1).also {
+                if (it <= 0) throw PluginInstallError.MissingApiVersion()
+                if (!ApiCompat.isSupported(it)) throw PluginInstallError.PluginNotSupport(it)
+            }
+        } else null
+        val entryName = manifest.getString("lnr_plugin") ?: throw PluginInstallError.UnsupportedPluginAbi()
+        val packageName = packageInfo.packageName
         if (file.canWrite() && !file.setReadOnly()) error("Failed to set read-only plugin file")
-        val clazz = classLoader(file.absolutePath, librarySearchPath, javaClass.classLoader)
-            .loadClass(pluginClassName)
-        val plugin = clazz.getAnnotation(Plugin::class.java)
-            ?: error("Failed to get plugin annotation from the plugin class")
-        if (plugin.apiVersion != apiVersion) {
-            throw PluginInstallError.InconsistentApiVersion(apiVersion, plugin.apiVersion)
+        val hasSignature = getApkSignatures(file)?.isNotEmpty() == true
+        if (legacyPluginLoader.supports(file, packageName, entryName)) {
+            check(hasSignature) { "The legacy plugin APK signature could not be verified" }
+            val legacy = legacyPluginLoader.inspect(file, entryName, librarySearchPath)
+            val info = legacy.runtime.inspect(legacy.pluginClass)
+            checkApiVersion(manifestApi, info.apiVersion)
+            return@runCatching PluginEntry(
+                PluginMetadata(packageName, LegacyPluginLoader.NAMESPACE, info.name, info.version, info.versionName,
+                    info.author, info.description, info.updateUrl, info.apiVersion, hasSignature),
+                legacy.pluginClass,
+                legacy,
+            )
         }
-        val metadata = PluginMetadata.parse(
-            plugin,
-            packageInfo.packageName,
-            getApkSignatures(file)?.isNotEmpty() == true
-        )
-        metadata to clazz
+
+        // 某些使用新 ABI 的 API 4 插件还没有整数清单项，需检查其入口与数据源签名。
+        try {
+            val loader = classLoader(file.absolutePath, librarySearchPath, javaClass.classLoader)
+            val clazz = loader.loadClass(entryName)
+            if (clazz.classLoader != loader || !LightNovelReaderPlugin::class.java.isAssignableFrom(clazz) ||
+                clazz.declaredMethods.any { method ->
+                    method.name == "onBuildNavHost" &&
+                        method.parameterTypes.any { it.name == "androidx.navigation.NavGraphBuilder" }
+                }
+            ) throw PluginInstallError.UnsupportedPluginAbi()
+            val annotation = clazz.getAnnotation(Plugin::class.java) ?: throw PluginInstallError.UnsupportedPluginAbi()
+            checkApiVersion(manifestApi, annotation.apiVersion)
+            val metadata = PluginMetadata.parse(annotation, packageName, hasSignature)
+            for (name in packageInfo.webDataSourceClassNames()) {
+                val source = loader.loadClass(name)
+                if (source.classLoader != loader || !WebBookDataSource::class.java.isAssignableFrom(source) ||
+                    source.getMethod("getId").returnType != Identifier.DataSource::class.java ||
+                    source.getAnnotation(WebDataSource::class.java) == null
+                ) throw PluginInstallError.UnsupportedPluginAbi()
+            }
+            PluginEntry(metadata, clazz)
+        } catch (failure: IncompleteAnnotationException) {
+            throw PluginInstallError.UnsupportedPluginAbi(failure)
+        } catch (failure: LinkageError) {
+            throw PluginInstallError.UnsupportedPluginAbi(failure)
+        } catch (failure: ReflectiveOperationException) {
+            throw PluginInstallError.UnsupportedPluginAbi(failure)
+        }
+    }
+
+    private fun checkApiVersion(manifestApi: Int?, annotationApi: Int) {
+        if (manifestApi != null && manifestApi != annotationApi) {
+            throw PluginInstallError.InconsistentApiVersion(manifestApi, annotationApi)
+        }
+        if (!ApiCompat.isSupported(annotationApi)) throw PluginInstallError.PluginNotSupport(annotationApi)
     }
 
     @Composable
