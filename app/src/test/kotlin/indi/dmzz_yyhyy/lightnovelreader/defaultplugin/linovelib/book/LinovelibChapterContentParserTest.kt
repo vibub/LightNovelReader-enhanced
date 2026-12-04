@@ -582,10 +582,10 @@ class LinovelibChapterContentParserTest {
     fun chapterLogRulesAreReadFromTheScriptInsteadOfTheVersionName() {
         val version = "ab-756679c4999faffc8a3e9c41"
         val script = chapterLogScript(version, "-0x1e7b+-0xf1*-0xb+0x166c", "0x1b*0x129+0x5e*0xd+-0x204b")
-        assertEquals(
-            LinovelibChapterOrderRules(20, 588, 974, 9302, 49397, 233280),
-            parseLinovelibChapterOrderRules(script, version)
-        )
+        val expected = LinovelibChapterOrderRules(20, 588, 974, 9302, 49397, 233280)
+        assertEquals(expected, parseLinovelibChapterOrderRules(script, version))
+        assertEquals(expected, parseLinovelibChapterOrderRules(script.replace("Math[d(0x15a)]", "Math['floor']"), version))
+        assertNull(parseLinovelibChapterOrderRules(script.replace("Math[d(0x15a)]", "Math['ceil']"), version))
         assertNull(parseLinovelibChapterOrderRules(script, "ab-mismatched"))
         assertNull(parseLinovelibChapterOrderRules(script.replace("i--", "i++"), version))
     }

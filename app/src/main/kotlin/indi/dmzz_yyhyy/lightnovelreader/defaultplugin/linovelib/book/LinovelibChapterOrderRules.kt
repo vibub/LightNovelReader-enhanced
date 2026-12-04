@@ -88,7 +88,7 @@ private val SHUFFLE_RULE = Regex(
     """return;var ($ID)=($EXPRESSION);function ($ID)\(($ID),($ID)\)\{[^{};]*;\5=Number\(\5\);""" +
         """for\(var ($ID)=\4$MEMBER-\(($EXPRESSION)\);\6>($EXPRESSION);\6--\)\{""" +
         """\5=\(\5\*\(($EXPRESSION)\)\+\(($EXPRESSION)\)\)%\(($EXPRESSION)\);""" +
-        """var $ID=Math\[$ID\($NUMBER\)\]\(\5/\(($EXPRESSION)\)\*\(\6\+\(($EXPRESSION)\)\)\),"""
+        """var $ID=Math\[(?:'floor'|$ID\($NUMBER\))\]\(\5/\(($EXPRESSION)\)\*\(\6\+\(($EXPRESSION)\)\)\),"""
 )
 private val SEED_RULE = Regex(
     """var ($ID)=Number\($ID\)\*\(($EXPRESSION)\)\+\(($EXPRESSION)\),$ID=\[\];""" +
