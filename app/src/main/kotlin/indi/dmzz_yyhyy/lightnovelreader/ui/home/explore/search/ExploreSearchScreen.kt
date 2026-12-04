@@ -332,8 +332,13 @@ private fun SearchSuggestions(
                             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 3.dp).animateItem(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            SectionHeader(Modifier.weight(1f), stringResource(R.string.explore_search_history))
-                            TextButton(onClick = clearHistory) { Text(stringResource(R.string.clear_all)) }
+                            SectionHeader(
+                                modifier = Modifier.weight(1f),
+                                text = stringResource(R.string.explore_search_history),
+                            )
+                            TextButton(onClick = clearHistory) {
+                                Text(stringResource(R.string.clear_all))
+                            }
                             val rotation by animateFloatAsState(
                                 targetValue = if (historyExpanded) 180f else 0f,
                                 label = "Search history arrow"

@@ -2,13 +2,14 @@ package indi.dmzz_yyhyy.lightnovelreader.data.text
 
 import indi.dmzz_yyhyy.lightnovelreader.data.content.ContentComponentRepository
 import indi.dmzz_yyhyy.lightnovelreader.data.format.FormatRepository
+import indi.dmzz_yyhyy.lightnovelreader.data.web.withTypedTags
 import indi.dmzz_yyhyy.lightnovelreader.utils.ofId
 import io.nightfish.lightnovelreader.api.book.BookInformation
 import io.nightfish.lightnovelreader.api.book.BookVolumes
 import io.nightfish.lightnovelreader.api.book.ChapterContent
 import io.nightfish.lightnovelreader.api.explore.ExploreDisplayBook
 import io.nightfish.lightnovelreader.api.identifier.Identifier
-import io.nightfish.lightnovelreader.api.text.ComponentProcessor
+import io.nightfish.lightnovelreader.api.plugin.PluginScope
 import io.nightfish.lightnovelreader.api.text.TextProcessingRepositoryApi
 import io.nightfish.lightnovelreader.api.text.TextProcessor
 import javax.inject.Inject
@@ -20,36 +21,66 @@ class TextProcessingRepository @Inject constructor(
     formatRepository: FormatRepository,
     val contentComponentRepository: ContentComponentRepository
 ) : TextProcessingRepositoryApi {
-    private val processors = mutableMapOf<Identifier.TextProcessor, TextProcessor>()
+    private data class Registration(val owner: PluginScope?, val processor: TextProcessor)
+
+    private val lock = Any()
+    private val processors = linkedMapOf<Identifier.TextProcessor, Registration>()
 
     override fun registerProcessors(
         identifier: Identifier.TextProcessor,
         processor: TextProcessor
     ) {
-        if (processors.contains(identifier)) return
-        processors[identifier] = processor
+        register(identifier, processor, null)
+    }
+
+    fun scoped(scope: PluginScope): TextProcessingRepositoryApi =
+        object : TextProcessingRepositoryApi {
+            override fun registerProcessors(
+                identifier: Identifier.TextProcessor,
+                processor: TextProcessor
+            ) {
+                scope.register(this@TextProcessingRepository, { removeScope(scope) }) {
+                    register(identifier, processor, scope)
+                }
+            }
+        }
+
+    private fun register(
+        identifier: Identifier.TextProcessor,
+        processor: TextProcessor,
+        owner: PluginScope?
+    ) {
+        synchronized(lock) {
+            if (identifier !in processors) processors[identifier] = Registration(owner, processor)
+        }
+    }
+
+    private fun removeScope(scope: PluginScope) {
+        synchronized(lock) { processors.values.removeAll { it.owner === scope } }
     }
 
     private fun <T> process(t: T, block: (TextProcessor) -> ((T) -> T)): T {
-        val processors = this.processors
-            .filterValues { it.enabled }
+        val snapshot = synchronized(lock) {
+            processors.values.filter { it.owner?.isActive != false }.map { it.processor }
+        }.filter { it.enabled }
         var result = t
-        for (processor in processors.values) {
-            result = block.invoke(processor).invoke(result)
+        for (processor in snapshot) {
+            result = block(processor)(result)
         }
         return result
     }
 
     fun processText(block: () -> String): String = process(block.invoke()) { it::processText }
     fun processBookInformation(block: () -> BookInformation): BookInformation =
-        process(block.invoke()) { it::processBookInformation }
-
-    suspend fun coroutineProcessBookInformation(block: suspend () -> BookInformation): BookInformation =
-        process(block.invoke()) { processor ->
-            {
-                processor.processBookInformation(it)
-            }
+        process(block.invoke().withTypedTags()) { processor ->
+            { processor.processBookInformation(it).withTypedTags() }
         }
+
+    @Suppress("unused")
+    suspend fun coroutineProcessBookInformation(block: suspend () -> BookInformation): BookInformation {
+        val book = block()
+        return processBookInformation { book }
+    }
 
     fun processBookVolumes(block: () -> BookVolumes): BookVolumes =
         process(block.invoke()) { it::processBookVolumes }
@@ -61,26 +92,19 @@ class TextProcessingRepository @Inject constructor(
         process(block.invoke()) { processor ->
             {
                 processor.processChapterContent(
-                    bookId, it, ComponentProcessor(
-                        contentComponentRepository.serializeMap,
-                        contentComponentRepository.dataKClassMap,
-                        it.content
-                    )
+                    bookId, it, contentComponentRepository.createProcessor(it.content)
                 )
             }
         }
 
+    @Suppress("unused")
     suspend fun coroutineProcessChapterContent(
         bookId: Identifier.Book,
         block: suspend () -> ChapterContent
     ): ChapterContent = process(block.invoke()) { processor ->
         {
             processor.processChapterContent(
-                bookId, it, ComponentProcessor(
-                    contentComponentRepository.serializeMap,
-                    contentComponentRepository.dataKClassMap,
-                    it.content
-                )
+                bookId, it, contentComponentRepository.createProcessor(it.content)
             )
         }
     }

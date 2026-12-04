@@ -123,9 +123,9 @@ class DatabaseMigrationTest {
             }
             val room = LightNovelReaderDatabase.openFile(context, file)
             try {
-                // 用 Room 打开旧库直到 v28，验证真实注册的迁移链和最终 schema。
+                // 用 Room 打开旧库直到 v29，验证真实注册的迁移链和最终 schema。
                 val migrated = room.openHelper.writableDatabase
-                assertEquals(28, migrated.version)
+                assertEquals(29, migrated.version)
                 migrated.query(
                     "SELECT id, total_read_time, last_read_chapter_id, current_chapter_reading_progress_map " +
                         "FROM user_reading_data"

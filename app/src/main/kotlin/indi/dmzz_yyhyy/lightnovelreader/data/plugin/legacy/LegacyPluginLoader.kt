@@ -10,7 +10,9 @@ import indi.dmzz_yyhyy.lightnovelreader.data.plugin.PluginClassLoader
 import io.nightfish.lightnovelreader.api.identifier.Identifier
 import io.nightfish.lightnovelreader.api.image.ImagePostProcessingPipeline
 import io.nightfish.lightnovelreader.api.image.ImageSize
+import io.nightfish.lightnovelreader.api.image.ImageTransPostProcessingManagerApi
 import io.nightfish.lightnovelreader.api.image.ImageTransformation
+import io.nightfish.lightnovelreader.api.plugin.PluginScope
 import io.nightfish.lightnovelreader.legacy.contract.LegacyImagePipeline
 import io.nightfish.lightnovelreader.legacy.contract.LegacyImageTransformation
 import io.nightfish.lightnovelreader.legacy.contract.LegacyPluginHost
@@ -90,8 +92,8 @@ class LegacyPluginLoader @Inject constructor(
         return LegacyPluginEntry(runtime, loader.loadClass(entryName))
     }
 
-    internal fun services(packageName: String, dataDir: File, pluginFile: File, assetDir: File) =
-        LegacyPluginServices(context, settings, imageManager, packageName, dataDir, pluginFile, assetDir)
+    internal fun services(packageName: String, dataDir: File, pluginFile: File, assetDir: File, scope: PluginScope) =
+        LegacyPluginServices(context, settings, imageManager.scoped(scope), packageName, dataDir, pluginFile, assetDir)
 }
 
 internal data class LegacyPluginEntry(val runtime: LegacyPluginRuntime, val pluginClass: Class<*>)
@@ -99,7 +101,7 @@ internal data class LegacyPluginEntry(val runtime: LegacyPluginRuntime, val plug
 internal class LegacyPluginServices(
     override val context: Context,
     private val settings: UserDataDao,
-    private val images: ImageTransPostProcessingManager,
+    private val images: ImageTransPostProcessingManagerApi,
     override val packageName: String,
     override val dataDir: File,
     override val pluginFile: File,
@@ -134,10 +136,8 @@ internal class LegacyPluginServices(
     fun close() = registeredImages.keys.toList().forEach(::unregister)
 
     private fun unregister(key: Pair<Identifier.ImagePipeline, Identifier.ImageTransformation>) {
-        val ownTransformation = registeredImages.remove(key) ?: return
-        if (images.getImageTransformation(key.first, key.second) === ownTransformation) {
-            images.unregisterTransformations(key.first, key.second)
-        }
+        registeredImages.remove(key) ?: return
+        images.unregisterTransformations(key.first, key.second)
     }
 
     private fun imageKey(pipeline: LegacyImagePipeline, id: String) = when (pipeline) {

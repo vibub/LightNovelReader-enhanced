@@ -44,6 +44,7 @@ import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.LinovelibChapterB
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.UserDataEntity
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.UserReadingDataEntity
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.VolumeEntity
+import indi.dmzz_yyhyy.lightnovelreader.data.local.room.migration.BookTagMigration
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.migration.NamespacedDataMigration
 import io.nightfish.lightnovelreader.api.book.WordCount
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -73,7 +74,7 @@ import io.nightfish.lightnovelreader.api.content.builder.paragraph
         FormattingRuleEntity::class,
         LinovelibChapterBookmarkEntity::class
     ],
-    version = 28,
+    version = 29,
     exportSchema = true
 )
 @TypeConverters(IdentifierConverter::class, ListConverter::class)
@@ -117,29 +118,36 @@ abstract class LightNovelReaderDatabase : RoomDatabase() {
             MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10,
             MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14,
             MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18,
-            MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22,
-            MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26,
-            MIGRATION_26_27, NamespacedDataMigration
+            MIGRATION_18_19, migrationFromSharedVersion(19), migrationFromSharedVersion(20),
+            *forkMigrationsFrom21.toTypedArray()
         )
 
-        // 归档可能来自上游版本 19；已安装的叉版从原迁移链正常升级。
         fun openFile(context: Context, file: File): LightNovelReaderDatabase =
-            builder(context, file.absolutePath).addMigrations(Backup19Migration)
-                .setJournalMode(JournalMode.TRUNCATE).build()
+            builder(context, file.absolutePath).setJournalMode(JournalMode.TRUNCATE).build()
 
-        private val Backup19Migration = object : Migration(19, 28) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                val namespaced = db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'datasource'")
-                    .use { it.moveToFirst() }
-                if (namespaced) {
-                    NamespacedDataMigration.upgradeUpstreamArchive(db)
-                } else {
-                    listOf(MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23,
-                        MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26, MIGRATION_26_27,
-                        NamespacedDataMigration).forEach { it.migrate(db) }
+        private val forkMigrationsFrom21: List<Migration> by lazy {
+            listOf(
+                MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25,
+                MIGRATION_25_26, MIGRATION_26_27, NamespacedDataMigration, BookTagMigration
+            )
+        }
+
+        // 上游 19/20 已使用命名空间，叉版同版本仍使用原始 ID；按表结构选择迁移链。
+        private fun migrationFromSharedVersion(version: Int): Migration =
+            object : Migration(version, BookTagMigration.endVersion) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    val upstream = db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'datasource'")
+                        .use { it.moveToFirst() }
+                    if (upstream) {
+                        NamespacedDataMigration.upgradeUpstreamArchive(db)
+                        if (version == 19) BookTagMigration.migrate(db) // 上游 v20 已回填标签。
+                    } else {
+                        if (version == 19) MIGRATION_19_20.migrate(db)
+                        MIGRATION_20_21.migrate(db)
+                        forkMigrationsFrom21.forEach { it.migrate(db) }
+                    }
                 }
             }
-        }
 
         private val MIGRATION_6_7 = object : Migration(6, 7) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -959,7 +967,7 @@ abstract class LightNovelReaderDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
                     """
-                    CREATE TABLE linovelib_chapter_bookmark (
+                    CREATE TABLE IF NOT EXISTS linovelib_chapter_bookmark (
                         book_id TEXT NOT NULL,
                         chapter_id TEXT NOT NULL,
                         chapter_title TEXT NOT NULL,
@@ -975,6 +983,8 @@ abstract class LightNovelReaderDatabase : RoomDatabase() {
 
         private val MIGRATION_18_19 = object : Migration(18, 19) {
             override fun migrate(db: SupportSQLiteDatabase) {
+                // 上游 v18 没有本地书签表；叉版 v18 已有的表及其记录保持不变。
+                MIGRATION_17_18.migrate(db)
                 db.execSQL("ALTER TABLE chapter_content RENAME TO chapter_content_legacy")
                 db.execSQL(
                     """

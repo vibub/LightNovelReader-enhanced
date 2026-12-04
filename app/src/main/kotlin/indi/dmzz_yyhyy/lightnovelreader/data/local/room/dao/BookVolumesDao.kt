@@ -6,6 +6,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.converter.ListConverter
+import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.AMBIGUOUS_CACHE_BOOK_PATTERN
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.ChapterInformationEntity
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.VolumeEntity
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.unscopedCacheBook
@@ -34,10 +35,10 @@ interface BookVolumesDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertChapterInformation(chapterInformationEntity: ChapterInformationEntity)
 
-    @Query("select id, title from chapter_information where id = :id limit 1")
+    @Query("select id, title from chapter_information where id = :id and book_id not glob '$AMBIGUOUS_CACHE_BOOK_PATTERN' limit 1")
     suspend fun getChapterInformation(id: Identifier.Chapter): ChapterInformation?
 
-    @Query("select * from chapter_information where id = :id limit 1")
+    @Query("select * from chapter_information where id = :id and book_id not glob '$AMBIGUOUS_CACHE_BOOK_PATTERN' limit 1")
     suspend fun getChapterInformationEntity(id: Identifier.Chapter): ChapterInformationEntity?
 
     @Query("select id, title from chapter_information where book_id = :bookId and id = :id")

@@ -169,7 +169,7 @@ internal data class LinovelibFilterBook(
         coverUri = coverUrl.toUri(),
         author = author,
         description = description,
-        tags = tags,
+        tags = tags.filter(String::isNotBlank).map(LinovelibConstants::tagIdentifier),
         publishingHouse = publishingHouse,
         wordCount = WordCount(wordCount),
         lastUpdated = lastUpdated,

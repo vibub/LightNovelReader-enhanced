@@ -47,6 +47,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.lang.annotation.IncompleteAnnotationException
@@ -66,12 +68,19 @@ class PluginManager @Inject constructor(
         const val TAG = "PluginManager"
     }
 
-    private val mutableAllPluginMetadataList = mutableStateListOf<PluginMetadata>()
-    val allPluginList: List<PluginMetadata> get() = mutableAllPluginMetadataList
-    private val mutableLoadedPluginMap = mutableMapOf<String, LightNovelReaderPlugin>()
-    val loadedPluginMap: Map<String, LightNovelReaderPlugin> get() = mutableLoadedPluginMap
-    private val mutableErrorPluginMap = mutableMapOf<String, String>()
-    val errorPluginMap: Map<String, String> get() = mutableErrorPluginMap
+    val allPluginList: List<PluginMetadata>
+        field = mutableStateListOf<PluginMetadata>()
+
+    private data class LoadedPlugin(
+        val id: Identifier.Plugin,
+        val instance: LightNovelReaderPlugin,
+        val scope: HostPluginScope
+    )
+
+    private val pluginLifecycle = Mutex()
+    private val loadedPlugins = linkedMapOf<String, LoadedPlugin>()
+    val errorPluginMap: Map<String, String>
+        field = mutableMapOf<String, String>()
 
     private val enabledPluginsUserData =
         userDataRepository.userData(UserDataPath.Plugin.EnabledPlugins)
@@ -103,17 +112,33 @@ class PluginManager @Inject constructor(
         }
     }
 
-    suspend fun unloadPlugin(packageName: String) {
-        val instance = mutableLoadedPluginMap.remove(packageName)
-        kotlin.runCatching { instance?.onUnload() }.onFailure {
+    private fun unloadPluginRuntime(packageName: String) {
+        val loaded = synchronized(loadedPlugins) { loadedPlugins.remove(packageName) } ?: return
+        kotlin.runCatching { loaded.instance.onUnload() }.onFailure {
             Log.e(TAG, "Plugin unload callback failed: $packageName", it)
         }
-        webBookDataSourceManager.unloadWebDataSourcesFromClassLoader(packageName)
-        val enabledPlugins = enabledPluginsUserData.getOrDefault(emptyList()).toMutableList()
-        if (packageName in enabledPlugins) {
-            enabledPlugins -= packageName
-            enabledPluginsUserData.asynchronousSet(enabledPlugins)
+        kotlin.runCatching { loaded.scope.close() }.onFailure {
+            Log.e(TAG, "Plugin scope cleanup failed: $packageName", it)
         }
+    }
+
+    internal fun getPluginsByTags(tags: Set<Identifier.Tag>): List<Identifier.Plugin> =
+        synchronized(loadedPlugins) { loadedPlugins.values.toList() }
+            .mapNotNull { plugin -> plugin.id.takeIf { plugin.instance.tags.any(tags::contains) } }
+
+    suspend fun unloadPlugin(packageName: String) = pluginLifecycle.withLock {
+        unloadPluginRuntime(packageName)
+        val enabledPlugins = enabledPluginsUserData.getOrDefault(emptyList())
+        if (packageName in enabledPlugins) {
+            enabledPluginsUserData.set(enabledPlugins - packageName)
+        }
+    }
+
+    suspend fun unloadDisabledPlugins() = pluginLifecycle.withLock {
+        val enabled = enabledPluginsUserData.getOrDefault(emptyList()).toSet()
+        val disabled =
+            synchronized(loadedPlugins) { loadedPlugins.keys.filterNot(enabled::contains) }
+        disabled.forEach(::unloadPluginRuntime)
     }
 
     suspend fun initAllAppPlugin(): List<PluginAppInfo> {
@@ -202,7 +227,7 @@ class PluginManager @Inject constructor(
                     Log.w(TAG, "metadata.json not found in ${dir.name}, skipping")
                     continue
                 }
-                mutableAllPluginMetadataList.removeAll {
+                allPluginList.removeAll {
                     it.packageName == dir.name
                 }
                 val metadata = try {
@@ -219,8 +244,8 @@ class PluginManager @Inject constructor(
                         )
                     } else metadata
                 }
-                metadata.also(mutableAllPluginMetadataList::add)
-                if (enabledPlugins.contains(dir.name) && metadata.isApiSupported) {
+                allPluginList.add(metadata)
+                if (dir.name in enabledPlugins && metadata.isApiSupported) {
                     loadPlugin(dir.name).onErr {
                         Log.e(TAG, "failed to load plugin ${dir.name}")
                         it.printStackTrace()
@@ -341,7 +366,7 @@ class PluginManager @Inject constructor(
         }
 
         emit(InstallState.Start.Clean)
-        if (packageName in loadedPluginMap) {
+        if (synchronized(loadedPlugins) { packageName in loadedPlugins }) {
             unloadPlugin(packageName)
         }
 
@@ -387,8 +412,8 @@ class PluginManager @Inject constructor(
             return@flow
         }
         lock.delete()
-        mutableAllPluginMetadataList.removeAll { it.packageName == packageName }
-        mutableAllPluginMetadataList.add(newPluginMetadata)
+        allPluginList.removeAll { it.packageName == packageName }
+        allPluginList.add(newPluginMetadata)
         emit(InstallState.Completed(packageName))
     }
         .flowOn(Dispatchers.IO)
@@ -400,14 +425,21 @@ class PluginManager @Inject constructor(
         error.outputStream().buffered().use {
             it.write(message.toByteArray())
         }
-        mutableErrorPluginMap[packageName] = message
+        errorPluginMap[packageName] = message
     }
 
+    @Suppress("unused")
     fun getPluginError(packageName: String) {
         getPluginLoadError(getPluginDir(packageName))
     }
 
     suspend fun loadPlugin(
+        pluginPackage: String
+    ): Result<PluginMetadata, Throwable> = pluginLifecycle.withLock {
+        loadPluginRuntime(pluginPackage)
+    }
+
+    private suspend fun loadPluginRuntime(
         pluginPackage: String
     ): Result<PluginMetadata, Throwable> {
         val pluginDir = getPluginDir(pluginPackage)
@@ -423,20 +455,25 @@ class PluginManager @Inject constructor(
         return readPluginEntry(plugin, packageInfo, getPluginLibsDir(pluginDir).absolutePath).andThen { entry ->
             runCatching {
                 val metadata = entry.metadata
-                if (pluginPackage in mutableLoadedPluginMap) return@runCatching metadata
-                mutableErrorPluginMap.remove(pluginPackage)
+                if (synchronized(loadedPlugins) { pluginPackage in loadedPlugins }) return@runCatching metadata
+                errorPluginMap.remove(pluginPackage)
                 validateNamespace(metadata)
                 val classes = packageInfo.webDataSourceClassNames()
-                val instance = if (entry.legacy != null) {
-                    loadLegacyPlugin(entry.legacy, classes, metadata, pluginDir, plugin)
-                } else {
-                    loadModernPlugin(entry, classes, pluginDir, plugin)
+                val scope = HostPluginScope()
+                try {
+                    val loaded = if (entry.legacy != null) {
+                        loadLegacyPlugin(entry.legacy, classes, metadata, pluginDir, plugin, scope)
+                    } else {
+                        loadModernPlugin(entry, classes, pluginDir, plugin, scope)
+                    }
+                    synchronized(loadedPlugins) { loadedPlugins[pluginPackage] = loaded }
+                } catch (failure: Throwable) {
+                    suppressCleanupFailure(failure) { scope.close() }
+                    throw failure
                 }
-                mutableLoadedPluginMap[pluginPackage] = instance
-                val index = mutableAllPluginMetadataList.indexOfFirst { it.packageName == pluginPackage }
+                val index = allPluginList.indexOfFirst { it.packageName == pluginPackage }
                 if (index >= 0) {
-                    val previous = mutableAllPluginMetadataList[index]
-                    mutableAllPluginMetadataList[index] = metadata.copy(source = previous.source)
+                    allPluginList[index] = metadata.copy(source = allPluginList[index].source)
                 }
                 metadata
             }
@@ -457,7 +494,7 @@ class PluginManager @Inject constructor(
     suspend fun deletePlugin(packageName: String) {
         unloadPlugin(packageName)
         getPluginDir(packageName).deleteRecursively()
-        mutableAllPluginMetadataList.removeAll { it.packageName == packageName }
+        allPluginList.removeAll { it.packageName == packageName }
     }
 
     private data class PluginEntry(
@@ -470,38 +507,46 @@ class PluginManager @Inject constructor(
         ?.getString("lnr_web_data_source")?.split(';').orEmpty().filter(String::isNotEmpty)
 
     private fun validateNamespace(metadata: PluginMetadata) {
-        require(metadata.namespace != "lightnovelreader") { "The host namespace is reserved" }
+        require(metadata.namespace != Identifier.HOST_NAMESPACE) { "The host namespace is reserved" }
         require(metadata.namespace.matches(Regex("[A-Za-z0-9_.-]+"))) { "Invalid plugin namespace" }
-        require(mutableAllPluginMetadataList.none {
+        require(allPluginList.none {
             it.packageName != metadata.packageName && it.namespace == metadata.namespace
         }) { "Plugin namespace is already in use" }
     }
 
-    private fun loadModernPlugin(
+    private suspend fun loadModernPlugin(
         entry: PluginEntry,
         sourceClasses: List<String>,
         pluginDir: File,
         pluginFile: File,
-    ): LightNovelReaderPlugin {
+        scope: HostPluginScope,
+    ): LoadedPlugin {
         val (metadata, clazz) = entry
         val context = PluginContext(metadata.packageName, metadata.namespace, getPluginDataDir(pluginDir),
             pluginFile, getPluginAssetDir(pluginDir))
         val loader = clazz.classLoader as PathClassLoader
-        val instance = requireNotNull(pluginInjector.providePlugin(clazz, context)) {
+        Identifier.bindLegacyRegistrar(loader, scope)
+        val instance = requireNotNull(pluginInjector.providePlugin(clazz, context, scope)) {
             "Failed to create instance of plugin class: ${clazz.name}"
         }
         try {
             instance.onLoad()
-            webBookDataSourceManager.loadWebDataSourcesFromClassLoader(
-                loader, pluginInjector, metadata.packageName, metadata.namespace, sourceClasses,
-            )
+            try {
+                webBookDataSourceManager.loadWebDataSourcesFromClassLoader(
+                    loader, pluginInjector, context, scope, sourceClasses,
+                )
+            } catch (failure: Throwable) {
+                suppressCleanupFailure(failure) {
+                    val enabled = enabledPluginsUserData.getOrDefault(emptyList())
+                    if (metadata.packageName in enabled) enabledPluginsUserData.set(enabled - metadata.packageName)
+                }
+                throw failure
+            }
         } catch (failure: Throwable) {
-            kotlin.runCatching { instance.onUnload() }.exceptionOrNull()?.let(failure::addSuppressed)
-            kotlin.runCatching { webBookDataSourceManager.unloadWebDataSourcesFromClassLoader(metadata.packageName) }
-                .exceptionOrNull()?.let(failure::addSuppressed)
+            suppressCleanupFailure(failure) { instance.onUnload() }
             throw failure
         }
-        return instance
+        return LoadedPlugin(context.id, instance, scope)
     }
 
     private fun loadLegacyPlugin(
@@ -510,39 +555,36 @@ class PluginManager @Inject constructor(
         metadata: PluginMetadata,
         pluginDir: File,
         pluginFile: File,
-    ): LightNovelReaderPlugin {
+        scope: HostPluginScope,
+    ): LoadedPlugin {
         val services = legacyPluginLoader.services(metadata.packageName, getPluginDataDir(pluginDir),
-            pluginFile, getPluginAssetDir(pluginDir))
+            pluginFile, getPluginAssetDir(pluginDir), scope)
+        scope.onClose(services::close)
+        val loader = checkNotNull(legacy.pluginClass.classLoader)
+        val classes = sourceClasses.map(loader::loadClass)
+        val session = legacy.runtime.open(legacy.pluginClass, classes, services)
         try {
-            val loader = checkNotNull(legacy.pluginClass.classLoader)
-            val classes = sourceClasses.map(loader::loadClass)
-            val session = legacy.runtime.open(legacy.pluginClass, classes, services)
-            try {
-                session.onLoad()
-                val sources = session.dataSources().map { dataSource ->
-                    val adapter = LegacyWebDataSource(dataSource)
-                    require(adapter.id.namespace == metadata.namespace) { "Datasource namespace must match plugin namespace" }
-                    adapter to adapter.item
-                }
-                webBookDataSourceManager.registerLegacyPluginSources(metadata.packageName, sources)
-            } catch (failure: Throwable) {
-                kotlin.runCatching { session.onUnload() }.exceptionOrNull()?.let(failure::addSuppressed)
-                throw failure
+            session.onLoad()
+            val sources = session.dataSources().map { dataSource ->
+                val adapter = LegacyWebDataSource(dataSource)
+                require(adapter.id.namespace == metadata.namespace) { "Datasource namespace must match plugin namespace" }
+                adapter to adapter.item
             }
-            return object : LightNovelReaderPlugin {
-                // 不将旧版 Nav2 页面注册到宿主的 Nav3 导航图。
-                override fun onUnload() {
-                    try {
-                        session.onUnload()
-                    } finally {
-                        services.close()
-                    }
-                }
-            }
+            webBookDataSourceManager.registerLegacyPluginSources(scope, sources)
         } catch (failure: Throwable) {
-            kotlin.runCatching { services.close() }.exceptionOrNull()?.let(failure::addSuppressed)
+            suppressCleanupFailure(failure) { session.onUnload() }
             throw failure
         }
+        val instance = object : LightNovelReaderPlugin {
+            // 不将旧版 Nav2 页面注册到宿主的 Nav3 导航图。
+            override fun onUnload() = session.onUnload()
+        }
+        return LoadedPlugin(Identifier.Plugin(metadata.namespace, metadata.packageName), instance, scope)
+    }
+
+    private inline fun suppressCleanupFailure(failure: Throwable, cleanup: () -> Unit) {
+        kotlin.runCatching(cleanup).exceptionOrNull()
+            ?.let { if (it !== failure) failure.addSuppressed(it) }
     }
 
     private fun readPluginEntry(
@@ -613,11 +655,13 @@ class PluginManager @Inject constructor(
 
     @Composable
     fun PluginContent(packageName: String, paddingValues: PaddingValues) {
-        loadedPluginMap[packageName]?.PageContent(paddingValues)
+        val plugin = synchronized(loadedPlugins) { loadedPlugins[packageName]?.instance }
+        plugin?.PageContent(paddingValues)
     }
 
     fun NavEntryScope.onBuildNavHost() {
-        loadedPluginMap.values.forEach {
+        val plugins = synchronized(loadedPlugins) { loadedPlugins.values.map { it.instance } }
+        plugins.forEach {
             with(it) {
                 onBuildNavHost()
             }

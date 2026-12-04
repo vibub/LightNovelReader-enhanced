@@ -24,6 +24,7 @@ import indi.dmzz_yyhyy.lightnovelreader.data.download.DownloadType
 import indi.dmzz_yyhyy.lightnovelreader.data.statistics.StatsRepository
 import indi.dmzz_yyhyy.lightnovelreader.data.storage.BookCacheRepository
 import indi.dmzz_yyhyy.lightnovelreader.data.storage.LocalBookClearTarget
+import indi.dmzz_yyhyy.lightnovelreader.data.tag.HostTagManager
 import indi.dmzz_yyhyy.lightnovelreader.data.work.ExportBookToEPUBWork
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.LinovelibConstants
 import indi.dmzz_yyhyy.lightnovelreader.defaultplugin.linovelib.sync.LinovelibBookmarkRepository
@@ -80,7 +81,8 @@ class DetailViewModel @Inject constructor(
     private val downloadProgressRepository: DownloadProgressRepository,
     private val workManager: WorkManager,
     private val statsRepository: StatsRepository,
-    private val linovelibBookmarkRepository: LinovelibBookmarkRepository
+    private val linovelibBookmarkRepository: LinovelibBookmarkRepository,
+    val tagManager: HostTagManager
 ) : ViewModel() {
     private val _uiState = MutableDetailUiState()
     var exportSettings = ExportSettings()
@@ -281,7 +283,8 @@ class DetailViewModel @Inject constructor(
         }
     }
 
-    fun onClickTag(tag: String) = bookId?.let { bookRepository.findDataSourceForBook(it)?.progressBookTagClick(tag) }
+    fun onClickTag(tag: Identifier.Tag) =
+        bookId?.let { bookRepository.findDataSourceForBook(it)?.progressBookTagClick(tag) }
 
     fun matchLinovelibBookmark(bookId: Identifier.Book, chapterId: Identifier.Chapter): Boolean {
         if (!_uiState.isLinovelibSource) return false
@@ -299,7 +302,6 @@ class DetailViewModel @Inject constructor(
         }
         return true
     }
-
 
     fun exportToEpub(uri: Uri, bookId: Identifier.Book, title: String): Flow<WorkInfo?> {
         val workRequest = OneTimeWorkRequestBuilder<ExportBookToEPUBWork>()

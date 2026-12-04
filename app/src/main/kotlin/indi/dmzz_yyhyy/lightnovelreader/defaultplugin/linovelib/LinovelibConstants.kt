@@ -19,6 +19,7 @@ object LinovelibConstants {
     fun bookIdentifier(id: String) = SOURCE_ID.child(Identifier::Book, id)
     fun chapterIdentifier(id: String) = SOURCE_ID.child(Identifier::Chapter, id)
     internal fun volumeIdentifier(id: String) = SOURCE_ID.child(Identifier::Volume, id)
+    internal fun tagIdentifier(name: String) = SOURCE_ID.child(Identifier::Tag, name)
 
     const val COOKIE_PATH = "linovelib.cookie"
     const val LAST_SYNC_TIME_PATH = "linovelib.last_sync_time"

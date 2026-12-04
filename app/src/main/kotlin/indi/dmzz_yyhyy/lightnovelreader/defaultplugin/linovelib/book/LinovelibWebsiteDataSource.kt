@@ -97,7 +97,7 @@ class LinovelibWebsiteDataSource(
             coverUri = LinovelibJsoup.normalizeCoverUrl(cover).takeIf { it.isNotBlank() }?.toUri() ?: Uri.EMPTY,
             author = author.cleanText(),
             description = description,
-            tags = tags,
+            tags = tags.map(LinovelibConstants::tagIdentifier),
             publishingHouse = (
                 document.metaContent("og:novel:category")
                     ?: document.labelValue("文库")
@@ -335,7 +335,8 @@ class LinovelibWebsiteDataSource(
                 description = (element.selectFirst(".book-desc, .bookintro, .book-intro, .desc, .intro, .fl p")
                     ?: element.selectFirst("p:not(.author):not(.book-author)"))
                     ?.text()?.cleanDescription() ?: "",
-                tags = element.selectFirst(".tag-small.red")?.text()?.split(" ")?.filter(String::isNotBlank) ?: emptyList(),
+                tags = element.selectFirst(".tag-small.red")?.text()?.split(" ")
+                    ?.filter(String::isNotBlank)?.map(LinovelibConstants::tagIdentifier).orEmpty(),
                 publishingHouse = element.selectFirst(".tag-small.yellow")?.text().orEmpty(),
                 wordCount = WordCount(0),
                 lastUpdated = LocalDateTime.MIN,

@@ -7,6 +7,7 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.converter.ChapterReadingProgressMapConverter
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.insertRow
+import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.ambiguousCacheBook
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.unscopedCacheBook
 import indi.dmzz_yyhyy.lightnovelreader.data.local.backup.values
 import indi.dmzz_yyhyy.lightnovelreader.utils.convertOldId
@@ -307,7 +308,8 @@ object NamespacedDataMigration : Migration(27, 28) {
                 val owner = owner(row)
                 val id = of(owner, row.getAsString("id"), Identifier::Chapter)
                 val book = row.getAsString("book_id")?.takeIf(String::isNotEmpty)?.let { of(owner, it, Identifier::Book) }
-                    ?: owners[id] ?: unscopedCacheBook(id.namespace)
+                    ?: if (id in owners) owners[id] ?: ambiguousCacheBook(id.namespace)
+                    else unscopedCacheBook(id.namespace)
                 row.put("id", id.toString())
                 row.put("book_id", book.toString())
                 if (table == "chapter_content" && owner != null) {

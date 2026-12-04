@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.Flow
 import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
+import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.AMBIGUOUS_CACHE_BOOK_PATTERN
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.ChapterContentEntity
 import io.nightfish.lightnovelreader.api.book.ChapterContent
 import io.nightfish.lightnovelreader.api.identifier.Identifier
@@ -28,7 +29,7 @@ interface ChapterContentDao {
     @Query("select * from chapter_content where id = :id and book_id = :bookId")
     suspend fun get(bookId: Identifier.Book, id: Identifier.Chapter): ChapterContentEntity?
 
-    @Query("select * from chapter_content where id = :id order by book_id limit 1")
+    @Query("select * from chapter_content where id = :id and book_id not glob '$AMBIGUOUS_CACHE_BOOK_PATTERN' order by book_id limit 1")
     suspend fun get(id: Identifier.Chapter): ChapterContentEntity?
 
     @Transaction
@@ -38,7 +39,7 @@ interface ChapterContentDao {
     @Query("select id from chapter_content where id = :id and book_id = :bookId")
     suspend fun getId(bookId: Identifier.Book, id: Identifier.Chapter): Identifier.Chapter?
 
-    @Query("select id from chapter_content where id = :id limit 1")
+    @Query("select id from chapter_content where id = :id and book_id not glob '$AMBIGUOUS_CACHE_BOOK_PATTERN' limit 1")
     suspend fun getId(id: Identifier.Chapter): Identifier.Chapter?
 
     @Query("select id from chapter_content where book_id = :bookId")

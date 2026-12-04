@@ -11,6 +11,8 @@ import io.nightfish.lightnovelreader.api.identifier.Identifier
 
 @Dao
 interface BookInformationDao {
+    data class BookTags(val id: Identifier.Book, val tags: List<Identifier.Tag>)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(information: BookInformationEntity)
 
@@ -41,6 +43,9 @@ interface BookInformationDao {
 
     @Query("select * from book_information where id in (:ids)")
     suspend fun getEntities(ids: List<Identifier.Book>): List<BookInformationEntity>
+
+    @Query("select id, tags from book_information order by id")
+    suspend fun getBookTags(): List<BookTags>
 
     @Query("delete from book_information where id in (:ids)")
     suspend fun deleteByIds(ids: List<Identifier.Book>)

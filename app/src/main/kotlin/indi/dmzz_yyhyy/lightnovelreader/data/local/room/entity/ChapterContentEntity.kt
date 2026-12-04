@@ -15,7 +15,7 @@ import kotlinx.serialization.json.JsonObject
     JsonObjectConverter::class
 )
 @Entity(tableName = "chapter_content", primaryKeys = ["book_id", "id"], indices = [Index("id")])
-@BackupTable(BackupGroup.CACHE, "id", "chapter")
+@BackupTable(BackupGroup.CACHE, "id", Identifier.Chapter.TYPE)
 data class ChapterContentEntity(
     val id: Identifier.Chapter,
     val title: String,

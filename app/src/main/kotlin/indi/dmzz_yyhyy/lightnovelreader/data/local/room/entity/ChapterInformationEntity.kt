@@ -8,7 +8,7 @@ import indi.dmzz_yyhyy.lightnovelreader.data.local.backup.BackupTable
 import io.nightfish.lightnovelreader.api.identifier.Identifier
 
 @Entity(tableName = "chapter_information", primaryKeys = ["book_id", "id"], indices = [Index("id")])
-@BackupTable(BackupGroup.CACHE, "id", "chapter")
+@BackupTable(BackupGroup.CACHE, "id", Identifier.Chapter.TYPE)
 data class ChapterInformationEntity(
     val id: Identifier.Chapter,
     val title: String,

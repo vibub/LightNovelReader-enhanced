@@ -6,16 +6,27 @@ import io.nightfish.lightnovelreader.api.identifier.Identifier
 import io.nightfish.lightnovelreader.api.image.ImagePostProcessingPipeline
 import io.nightfish.lightnovelreader.api.image.ImageTransPostProcessingManagerApi
 import io.nightfish.lightnovelreader.api.image.ImageTransformation
+import io.nightfish.lightnovelreader.api.plugin.PluginScope
 import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
 class ImageTransPostProcessingManager @Inject constructor() : ImageTransPostProcessingManagerApi {
-    private val transformationMap =
-        mutableMapOf<Identifier.ImagePipeline, MutableMap<Identifier.ImageTransformation, ImageTransformation>>()
+    private data class TransformationRegistration(
+        val owner: PluginScope?,
+        val transformation: ImageTransformation
+    )
+
+    private class PipelineRegistration(val owner: PluginScope?) {
+        val transformations =
+            linkedMapOf<Identifier.ImageTransformation, List<TransformationRegistration>>()
+    }
+
+    private val lock = Any()
+    private val pipelines = linkedMapOf<Identifier.ImagePipeline, PipelineRegistration>()
 
     override fun registerImagePostProcessPipeline(identifier: Identifier.ImagePipeline) {
-        transformationMap[identifier] = mutableMapOf()
+        registerPipeline(identifier, null)
     }
 
     override fun registerImageTransformation(
@@ -23,26 +34,102 @@ class ImageTransPostProcessingManager @Inject constructor() : ImageTransPostProc
         transformationIdentifier: Identifier.ImageTransformation,
         transformation: ImageTransformation
     ) {
-        transformationMap[pipeline]?.put(transformationIdentifier, transformation)
+        registerTransformation(pipeline, transformationIdentifier, transformation, null)
     }
 
-    override fun getImageTransformations(pipeline: Identifier.ImagePipeline) =
-        transformationMap[pipeline]
-        ?.map {
-            Pair(it.key, it.value)
+    fun scoped(scope: PluginScope): ImageTransPostProcessingManagerApi =
+        object : ImageTransPostProcessingManagerApi by this {
+            override fun registerImagePostProcessPipeline(identifier: Identifier.ImagePipeline) {
+                scope.register(this@ImageTransPostProcessingManager, { removeScope(scope) }) {
+                    registerPipeline(identifier, scope)
+                }
+            }
+
+            override fun registerImageTransformation(
+                pipeline: Identifier.ImagePipeline,
+                transformationIdentifier: Identifier.ImageTransformation,
+                transformation: ImageTransformation
+            ) {
+                scope.register(this@ImageTransPostProcessingManager, { removeScope(scope) }) {
+                    registerTransformation(
+                        pipeline,
+                        transformationIdentifier,
+                        transformation,
+                        scope
+                    )
+                }
+            }
+
+            override fun unregisterTransformations(
+                pipeline: Identifier.ImagePipeline,
+                transformation: Identifier.ImageTransformation
+            ) {
+                unregisterTransformation(pipeline, transformation, scope)
+            }
         }
+
+    private fun registerPipeline(identifier: Identifier.ImagePipeline, owner: PluginScope?) {
+        synchronized(lock) { pipelines.putIfAbsent(identifier, PipelineRegistration(owner)) }
+    }
+
+    private fun registerTransformation(
+        pipeline: Identifier.ImagePipeline,
+        identifier: Identifier.ImageTransformation,
+        transformation: ImageTransformation,
+        owner: PluginScope?
+    ) {
+        synchronized(lock) {
+            val transformations = pipelines[pipeline]?.transformations ?: return
+            val previous = transformations[identifier].orEmpty().filterNot { it.owner === owner }
+            transformations[identifier] = previous + TransformationRegistration(owner, transformation)
+        }
+    }
+
+    private fun removeScope(scope: PluginScope) {
+        synchronized(lock) {
+            pipelines.values.removeAll { it.owner === scope }
+            pipelines.values.forEach { pipeline ->
+                pipeline.transformations.replaceAll { _, registrations ->
+                    registrations.filterNot { it.owner === scope }
+                }
+                pipeline.transformations.values.removeAll { it.isEmpty() }
+            }
+        }
+    }
+
+    private fun List<TransformationRegistration>.activeTransformation() =
+        lastOrNull { it.owner?.isActive != false }?.transformation
+
+    override fun getImageTransformations(pipeline: Identifier.ImagePipeline) = synchronized(lock) {
+        pipelines[pipeline]?.takeIf { it.owner?.isActive != false }?.transformations
+            ?.mapNotNull { (id, registrations) -> registrations.activeTransformation()?.let { id to it } }
+    }
 
     override fun getImageTransformation(
         pipeline: Identifier.ImagePipeline,
         transformation: Identifier.ImageTransformation
-    ) =
-        transformationMap[pipeline]?.get(transformation)
+    ) = synchronized(lock) {
+        pipelines[pipeline]?.takeIf { it.owner?.isActive != false }?.transformations
+            ?.get(transformation)?.activeTransformation()
+    }
 
     override fun unregisterTransformations(
         pipeline: Identifier.ImagePipeline,
         transformation: Identifier.ImageTransformation
+    ) = unregisterTransformation(pipeline, transformation, null)
+
+    private fun unregisterTransformation(
+        pipeline: Identifier.ImagePipeline,
+        transformation: Identifier.ImageTransformation,
+        owner: PluginScope?
     ) {
-        transformationMap[pipeline]?.remove(transformation)
+        synchronized(lock) {
+            val transformations = pipelines[pipeline]?.transformations ?: return
+            val registrations = transformations[transformation] ?: return
+            val remaining = registrations.filterNot { it.owner === owner }
+            if (remaining.isEmpty()) transformations.remove(transformation)
+            else transformations[transformation] = remaining
+        }
     }
 
     fun getCoil3Transformations(

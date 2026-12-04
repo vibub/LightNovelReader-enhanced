@@ -126,7 +126,8 @@ internal class LegacyWebDataSource(private val source: LegacyDataSource) : WebBo
         BookInformation(
             id = bookIdentifier(info.id), title = info.title, subtitle = info.subtitle,
             coverUri = Uri.parse(info.coverUri), author = info.author, description = info.description,
-            tags = info.tags, publishingHouse = info.publishingHouse,
+            tags = info.tags.filter(String::isNotBlank).map { this.id.child(Identifier::Tag, it) },
+            publishingHouse = info.publishingHouse,
             wordCount = info.wordCount.unit?.let { WordCount(info.wordCount.count, it) } ?: WordCount(info.wordCount.count),
             lastUpdated = LocalDateTime.parse(info.lastUpdated), isComplete = info.isComplete
         )

@@ -56,7 +56,7 @@ class LegacyDataMigrationScenarios {
             val exported = File(directory, "converted-$fixture")
             action("EXPORT", "migration=EXPORTED", mapOf("output" to uri(exported)))
             withExportDatabase(exported) { db ->
-                assertEquals(19L, scalar(db, "PRAGMA user_version"))
+                assertEquals(29L, scalar(db, "PRAGMA user_version"))
                 assertEquals(2L * sourceCount, scalar(db, "SELECT count(*) FROM book_information"))
                 assertEquals(2L * sourceCount, scalar(db, "SELECT count(*) FROM user_reading_data"))
                 assertEquals(sourceCount, scalar(db, "SELECT count(*) FROM book_shelf"))
@@ -125,6 +125,19 @@ class LegacyDataMigrationScenarios {
                     )
                 }
             }
+            if (sourceCount > 1) {
+                for (version in listOf(19, 20)) {
+                    val upstreamArchive = archiveAtVersion(exported, version)
+                    clearApp()
+                    action(
+                        "IMPORT", "migration=IMPORTED",
+                        mapOf("input" to uri(upstreamArchive), "overwrite" to "true")
+                    )
+                    assertPreserved("lightnovelreader.Wenku8")
+                    assertPreserved("fixture.sourceA", checkGlobalSettings = false)
+                    if (version == 19) assertMigratedTags()
+                }
+            }
         }
     }
 
@@ -151,7 +164,7 @@ class LegacyDataMigrationScenarios {
             assertEquals(6, query("SELECT id FROM book_information").length())
             assertEquals(3, query("SELECT id FROM book_shelf").length())
             assertEquals(3, query("SELECT source_namespace FROM daily_count").length())
-            assertEquals(19, query("PRAGMA user_version").getJSONObject(0).getInt("user_version"))
+            assertEquals(29, query("PRAGMA user_version").getJSONObject(0).getInt("user_version"))
             val records =
                 query("SELECT book_id, date, reads, seconds FROM book_records ORDER BY book_id, date").toString()
             assertEquals(
@@ -189,7 +202,99 @@ class LegacyDataMigrationScenarios {
                 assertEquals(1L, scalar(db, "SELECT count(*) FROM datasource"))
             }
             assertOverwriteScopeAfterUpgrade(schema, shelfOnly)
+            if (schema == 18) {
+                val version28 = archiveAtVersion(allSources, 28)
+                val database = File(directory, "version28.sqlite")
+                ZipFile(version28).use { zip ->
+                    zip.getInputStream(zip.getEntry("database.sqlite")).use { input ->
+                        database.outputStream().use { input.copyTo(it) }
+                    }
+                }
+                clearApp()
+                action("PREPARE_UPGRADE", "migration=PREPARED", mapOf("input" to uri(database)))
+                stopApp()
+                assertPreserved("lightnovelreader.Wenku8")
+                assertPreserved("fixture.sourceA", checkGlobalSettings = false)
+                assertPreserved("fixture.sourceB", checkGlobalSettings = false)
+                assertMigratedTags()
+                assertEquals(
+                    "[\"tag:fixture.sourceB:校园\",\"tag:fixture.sourceB:奇幻\"]",
+                    storedTags("fixture.sourceB", "9999998").toString()
+                )
+                val migratedTags =
+                    query("SELECT id, tags FROM book_information ORDER BY id").toString()
+                stopApp()
+                assertEquals(
+                    migratedTags,
+                    query("SELECT id, tags FROM book_information ORDER BY id").toString()
+                )
+            }
         }
+    }
+
+    private fun archiveAtVersion(exported: File, version: Int): File {
+        val archive = File(directory, "version$version-${exported.name}")
+        exported.copyTo(archive, overwrite = true)
+        rewriteExportDatabase(archive) { db ->
+            db.version = version
+            if (version == 19 || version == 20) {
+                // 还原上游（非叉版）的表结构；三张缓存表尚未使用书籍复合键。
+                listOf("linovelib_chapter_bookmark", "chapter_download_status", "download_task").forEach {
+                    db.execSQL("DROP TABLE $it")
+                }
+                fun rebuild(table: String, columns: String, definition: String) {
+                    db.execSQL("ALTER TABLE $table RENAME TO fork_$table")
+                    db.execSQL("CREATE TABLE $table ($definition)")
+                    db.execSQL("INSERT INTO $table ($columns) SELECT $columns FROM fork_$table")
+                    db.execSQL("DROP TABLE fork_$table")
+                }
+                rebuild("volume", "book_id, volume_id, volume_title, chapter_id_list, volume_index",
+                    "book_id TEXT NOT NULL, volume_id TEXT NOT NULL PRIMARY KEY, volume_title TEXT NOT NULL, chapter_id_list TEXT NOT NULL, volume_index INTEGER NOT NULL")
+                rebuild("chapter_information", "id, title", "id TEXT NOT NULL PRIMARY KEY, title TEXT NOT NULL")
+                rebuild("chapter_content", "id, title, content, lastChapter, nextChapter",
+                    "id TEXT NOT NULL PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL, lastChapter TEXT, nextChapter TEXT")
+            }
+            if (version == 20) return@rewriteExportDatabase // 上游 v20 的标签已经是 JSON。
+            db.execSQL("UPDATE book_information SET tags = CASE WHEN id GLOB '*:9999999' THEN 'Benchmark,Local,Automation' ELSE 'Benchmark,Progress' END")
+            db.execSQL(
+                "UPDATE book_information SET tags = ? WHERE id = ?", arrayOf(
+                    "校园,奇幻,JK,NTR,Legacy:Tag,Unknown",
+                    "book:lightnovelreader.Wenku8:9999998"
+                )
+            )
+            db.execSQL("UPDATE book_information SET tags = '' WHERE id = 'book:fixture.sourceA:9999998'")
+            db.execSQL(
+                "UPDATE book_information SET tags = ? WHERE id = ?", arrayOf(
+                    "校园,奇幻",
+                    "book:fixture.sourceB:9999998"
+                )
+            )
+        }
+        return archive
+    }
+
+    private fun storedTags(namespace: String, book: String = "9999999"): JSONArray {
+        val value = query("SELECT tags FROM book_information WHERE id = 'book:$namespace:$book'")
+            .getJSONObject(0).getString("tags")
+        return JSONArray(value)
+    }
+
+    private fun assertMigratedTags() {
+        assertEquals(29, query("PRAGMA user_version").getJSONObject(0).getInt("user_version"))
+        val expectedTags = listOf(
+            "tag:c:light_novel",
+            "tag:lightnovelreader.Wenku8:school_life",
+            "tag:lightnovelreader.Wenku8:fantasy",
+            "tag:lightnovelreader.Wenku8:high_school_girls",
+            "tag:lightnovelreader.Wenku8:ntr",
+            "tag:lightnovelreader.Wenku8:Legacy:Tag",
+            "tag:lightnovelreader.Wenku8:Unknown"
+        )
+        assertEquals(
+            JSONArray(expectedTags).toString(),
+            storedTags("lightnovelreader.Wenku8", "9999998").toString()
+        )
+        assertEquals(0, storedTags("fixture.sourceA", "9999998").length())
     }
 
     private fun assertOverwriteScopeAfterUpgrade(schema: Int, shelfOnly: File) {
@@ -317,6 +422,10 @@ class LegacyDataMigrationScenarios {
                 0
             )
         assertEquals("Benchmark Sample Novel", book.getString("title"))
+        val expectedTags = mutableListOf<String>()
+        if (namespace == "lightnovelreader.Wenku8") expectedTags.add("tag:c:light_novel")
+        expectedTags.addAll(listOf("Benchmark", "Local", "Automation").map { "tag:$namespace:$it" })
+        assertEquals(JSONArray(expectedTags).toString(), storedTags(namespace).toString())
         val shelf =
             query("SELECT * FROM book_shelf WHERE id = 'bookshelf:$namespace:1000001'").getJSONObject(
                 0

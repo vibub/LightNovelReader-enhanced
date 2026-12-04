@@ -1,11 +1,12 @@
 package indi.dmzz_yyhyy.lightnovelreader.data.storage
 
 import android.content.Context
-import indi.dmzz_yyhyy.lightnovelreader.data.local.OfflineContentCache
-import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.unscopedCacheBook
 import dagger.hilt.android.qualifiers.ApplicationContext
+import indi.dmzz_yyhyy.lightnovelreader.data.local.OfflineContentCache
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.LightNovelReaderDatabase
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.converter.ListConverter
+import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.ambiguousCacheBook
+import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.unscopedCacheBook
 import indi.dmzz_yyhyy.lightnovelreader.data.plugin.PluginManager
 import indi.dmzz_yyhyy.lightnovelreader.data.userdata.UserDataRepository
 import io.nightfish.lightnovelreader.api.identifier.Identifier
@@ -107,6 +108,13 @@ class StorageUsageRepository @Inject constructor(
                 .forEach { chapterToBookMap[it] = row.bookId }
         }
 
+        fun cachedChapterOwner(book: Identifier.Book, chapter: Identifier.Chapter): Identifier.Book? =
+            when (book) {
+                ambiguousCacheBook(chapter.namespace) -> null
+                unscopedCacheBook(chapter.namespace) -> chapterToBookMap[chapter]
+                else -> book
+            }
+
         var orphanChapterInformationBytes = 0L
         val bookChapterInfoBytesMap = mutableMapOf<Identifier.Book, Long>()
         val chapterInformationRows = if (bookId != null && legacyBookId != null) {
@@ -115,7 +123,7 @@ class StorageUsageRepository @Inject constructor(
             storageStatsDao.getChapterInformationBytes()
         }
         chapterInformationRows.forEach { row ->
-            val bookId = row.bookId.takeUnless { it == unscopedCacheBook(row.id.namespace) } ?: chapterToBookMap[row.id]
+            val bookId = cachedChapterOwner(row.bookId, row.id)
             if (bookId == null) {
                 orphanChapterInformationBytes += row.bytes
             } else {
@@ -132,7 +140,7 @@ class StorageUsageRepository @Inject constructor(
             storageStatsDao.getChapterContentBytes()
         }
         chapterContentRows.forEach { row ->
-            val bookId = row.bookId.takeUnless { it == unscopedCacheBook(row.id.namespace) } ?: chapterToBookMap[row.id]
+            val bookId = cachedChapterOwner(row.bookId, row.id)
             if (bookId == null) {
                 orphanChapterContentBytes += row.bytes
             } else {

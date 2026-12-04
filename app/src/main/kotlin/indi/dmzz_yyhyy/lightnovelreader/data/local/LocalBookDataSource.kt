@@ -5,15 +5,18 @@ import indi.dmzz_yyhyy.lightnovelreader.data.local.room.dao.BookVolumesDao
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.dao.ChapterContentDao
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.dao.UserReadingDataDao
 import indi.dmzz_yyhyy.lightnovelreader.data.web.WebBookDataSourceProvider
+import indi.dmzz_yyhyy.lightnovelreader.data.web.withTypedTags
 import io.nightfish.lightnovelreader.api.book.BookInformation
 import io.nightfish.lightnovelreader.api.book.BookVolumes
 import io.nightfish.lightnovelreader.api.book.ChapterContent
 import io.nightfish.lightnovelreader.api.book.LocalBookDataSourceApi
 import io.nightfish.lightnovelreader.api.book.UserReadingData
 import io.nightfish.lightnovelreader.api.identifier.Identifier
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.time.LocalDateTime
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -34,7 +37,14 @@ class LocalBookDataSource @Inject constructor(
         bookInformationDao.get(id)
 
     override suspend fun updateBookInformation(info: BookInformation) =
-        bookInformationDao.insert(info)
+        bookInformationDao.insert(info.withTypedTags())
+
+    internal suspend fun getBooksByTags(tags: Set<Identifier.Tag>): List<Identifier.Book> =
+        withContext(Dispatchers.IO) {
+            bookInformationDao.getBookTags().mapNotNull { row ->
+                row.id.takeIf { row.tags.any(tags::contains) }
+            }
+        }
 
     override suspend fun getBookVolumes(id: Identifier.Book): BookVolumes? =
         bookVolumesDao.getBookVolumes(id)

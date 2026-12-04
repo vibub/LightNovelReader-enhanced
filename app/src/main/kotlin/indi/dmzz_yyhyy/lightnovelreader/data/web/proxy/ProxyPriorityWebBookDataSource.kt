@@ -1,7 +1,9 @@
 package indi.dmzz_yyhyy.lightnovelreader.data.web.proxy
 
+import com.github.michaelbull.result.map
 import com.github.michaelbull.result.onOk
 import indi.dmzz_yyhyy.lightnovelreader.coroutine.PriorityDispatcher
+import indi.dmzz_yyhyy.lightnovelreader.data.web.withTypedTags
 import io.nightfish.lightnovelreader.api.identifier.Identifier
 import io.nightfish.lightnovelreader.api.web.WebBookDataSource
 import io.nightfish.lightnovelreader.api.web.WebDataSourcePriority
@@ -20,7 +22,9 @@ class ProxyPriorityWebBookDataSource(
     override suspend fun getBookInformation(id: Identifier.Book, priority: WebDataSourcePriority) =
         withContext(dispatcher + PriorityDispatcher.Priority(priority.priority)) {
             checkId(id)
-            origin.getBookInformation(id).onOk { checkId(it.id); require(it.id == id) }
+            origin.getBookInformation(id)
+                .onOk { checkId(it.id); require(it.id == id) }
+                .map { it.withTypedTags() }
         }
 
     override suspend fun getBookVolumes(id: Identifier.Book, priority: WebDataSourcePriority) =

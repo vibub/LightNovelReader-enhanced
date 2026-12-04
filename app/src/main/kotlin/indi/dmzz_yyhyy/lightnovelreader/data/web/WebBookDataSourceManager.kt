@@ -1,14 +1,17 @@
 package indi.dmzz_yyhyy.lightnovelreader.data.web
 
+import androidx.compose.runtime.mutableStateListOf
 import dalvik.system.PathClassLoader
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.LightNovelReaderDatabase
 import indi.dmzz_yyhyy.lightnovelreader.data.local.room.entity.DataSourceEntity
+import indi.dmzz_yyhyy.lightnovelreader.data.plugin.HostPluginScope
 import indi.dmzz_yyhyy.lightnovelreader.data.plugin.injector.PluginInjector
 import indi.dmzz_yyhyy.lightnovelreader.data.userdata.UserDataRepository
 import indi.dmzz_yyhyy.lightnovelreader.data.web.proxy.ProxyWebBookDataSource
 import indi.dmzz_yyhyy.lightnovelreader.utils.ofId
 import indi.dmzz_yyhyy.lightnovelreader.utils.toLegacyCompatibleSourceId
 import io.nightfish.lightnovelreader.api.identifier.Identifier
+import io.nightfish.lightnovelreader.api.plugin.PluginContext
 import io.nightfish.lightnovelreader.api.userdata.UserDataPath
 import io.nightfish.lightnovelreader.api.web.WebBookDataSource
 import io.nightfish.lightnovelreader.api.web.WebBookDataSourceManagerApi
@@ -23,142 +26,213 @@ class WebBookDataSourceManager @Inject constructor(
     private val database: LightNovelReaderDatabase,
     val userDataRepository: UserDataRepository
 ) : WebBookDataSourceManagerApi {
-    private val _webDataSourceItems = mutableListOf<WebDataSourceItem>()
-    private val webDataSourceItemListMap = mutableMapOf<String, List<WebDataSourceItem>>()
-    val webDataSourceItems: List<WebDataSourceItem> get() = _webDataSourceItems
+    private class SourceRegistration(
+        val source: WebBookDataSource,
+        val scope: HostPluginScope?,
+        var ready: Boolean = false
+    ) {
+        fun activeSource() = source.takeIf { ready && scope?.isActive != false }
+    }
 
+    val webDataSourceItems: List<WebDataSourceItem>
+        field = mutableStateListOf<WebDataSourceItem>()
     private val mutableWebDataSourceProvider = MutableWebDataSourceProvider()
-    private val webBookDataSources = mutableListOf<WebBookDataSource>()
+    private val webBookDataSources = linkedMapOf<Identifier.DataSource, SourceRegistration>()
 
     override fun registerWebDataSource(
         webBookDataSource: WebBookDataSource,
         webDataSourceItem: WebDataSourceItem
     ) {
-        require(webDataSourceItem.id == webBookDataSource.id)
-        if (_webDataSourceItems.any { it.id == webDataSourceItem.id }) return
-        runBlocking { database.dataSourceDao().register(DataSourceEntity(webBookDataSource.id)) }
-        _webDataSourceItems.add(webDataSourceItem)
-        webBookDataSources.add(webBookDataSource)
-        onWebDataSourceListChange()
+        registerSource(webBookDataSource, webDataSourceItem, null)
+    }
+
+    fun scoped(parent: HostPluginScope): WebBookDataSourceManagerApi =
+        object : WebBookDataSourceManagerApi by this {
+            override fun registerWebDataSource(
+                webBookDataSource: WebBookDataSource,
+                webDataSourceItem: WebDataSourceItem
+            ) {
+                val scope = parent.child()
+                try {
+                    if (!registerScopedSource(
+                            webBookDataSource,
+                            webDataSourceItem,
+                            scope
+                        )
+                    ) scope.close()
+                } catch (error: Throwable) {
+                    closeAfterFailure(scope, error)
+                    throw error
+                }
+            }
+        }
+
+    private fun registerScopedSource(
+        source: WebBookDataSource,
+        item: WebDataSourceItem,
+        scope: HostPluginScope
+    ): Boolean =
+        scope.register(this, { removeScope(scope) }) { registerSource(source, item, scope) }
+
+    private fun registerSource(
+        source: WebBookDataSource,
+        item: WebDataSourceItem,
+        scope: HostPluginScope?
+    ): Boolean {
+        val id = source.id
+        require(item.id == id)
+        val registration = synchronized(webBookDataSources) {
+            if (id in webBookDataSources) return false
+            SourceRegistration(source, scope).also { webBookDataSources[id] = it }
+        }
+        try {
+            runBlocking { database.dataSourceDao().register(DataSourceEntity(id)) }
+            synchronized(webBookDataSources) {
+                if (webBookDataSources[id] !== registration) return false
+                registration.ready = true
+                webDataSourceItems.add(item)
+            }
+            onWebDataSourceListChange()
+            return synchronized(webBookDataSources) { webBookDataSources[id] === registration }
+        } catch (error: Throwable) {
+            runCatching { removeSources { it === registration } }
+                .exceptionOrNull()?.let { if (it !== error) error.addSuppressed(it) }
+            throw error
+        }
     }
 
     override fun unregisterWebDataSource(webDataSourceId: Identifier.DataSource) {
-        _webDataSourceItems.removeAll { it.id == webDataSourceId }
-        webBookDataSources.removeAll { it.id == webDataSourceId }
-        onWebDataSourceListChange()
+        val registration =
+            synchronized(webBookDataSources) { webBookDataSources[webDataSourceId] } ?: return
+        if (registration.scope != null) registration.scope.close()
+        else removeSources { it === registration }
     }
+
+    internal fun getDataSourcesByTags(tags: Set<Identifier.Tag>): List<Identifier.DataSource> =
+        synchronized(webBookDataSources) {
+            webBookDataSources.values.mapNotNull(SourceRegistration::activeSource)
+        }.mapNotNull { source -> source.id.takeIf { source.tags.any(tags::contains) } }
 
     override fun getWebDataSource(): WebBookDataSource = mutableWebDataSourceProvider.value.origin
 
     fun loadWebDataSourcesFromClassLoader(
         classLoader: PathClassLoader,
         injector: PluginInjector,
-        packageName: String,
-        namespace: String,
+        pluginContext: PluginContext,
+        pluginScope: HostPluginScope,
         webDataSourceClassNames: List<String>
     ) {
-        val items = mutableListOf<WebDataSourceItem>()
         webDataSourceClassNames.forEach { className ->
             val clazz =
                 runCatching { classLoader.loadClass(className) }.getOrNull() ?: return@forEach
             if (!WebBookDataSource::class.java.isAssignableFrom(clazz)) return@forEach
-            val instance = injector.provide<WebBookDataSource>(clazz)
-            if (instance is WebBookDataSource) {
-                require(instance.id.namespace == namespace) { "Datasource namespace must match plugin namespace" }
-                items.add(loadWebDataSourceClass(instance))
-            }
+            loadWebDataSourceFromClass(
+                clazz.asSubclass(WebBookDataSource::class.java),
+                injector,
+                pluginScope,
+                pluginContext
+            )
         }
-        webDataSourceItemListMap[packageName] = items
     }
 
     internal fun registerLegacyPluginSources(
-        packageName: String,
+        parent: HostPluginScope,
         sources: List<Pair<WebBookDataSource, WebDataSourceItem>>,
     ) {
-        val items = sources.map { it.second }
-        val ids = items.map { it.id }.toSet()
-        require(ids.size == items.size && _webDataSourceItems.none { it.id in ids }) {
-            "Legacy data source ID is already registered"
-        }
-        webDataSourceItemListMap[packageName] = items
-        try {
-            sources.forEach { (source, item) -> registerWebDataSource(source, item) }
-        } catch (failure: Throwable) {
-            kotlin.runCatching { unloadWebDataSourcesFromClassLoader(packageName) }
-                .exceptionOrNull()?.let(failure::addSuppressed)
-            throw failure
+        sources.forEach { (source, item) ->
+            val scope = parent.child()
+            try {
+                require(registerScopedSource(source, item, scope)) {
+                    "Legacy data source ID is already registered: ${item.id}"
+                }
+            } catch (error: Throwable) {
+                closeAfterFailure(scope, error)
+                throw error
+            }
         }
     }
 
     fun <T : WebBookDataSource> loadWebDataSourceFromClass(
         clazz: Class<T>,
         injector: PluginInjector
-    ) {
-        if (!WebBookDataSource::class.java.isAssignableFrom(clazz)) return
-        val instance = injector.provide<WebBookDataSource>(clazz)
-        if (instance is WebBookDataSource) {
-            val item = loadWebDataSourceClass(instance)
-            val packageName = clazz.`package`?.name ?: return
-            if (webDataSourceItemListMap.contains(packageName)) {
-                webDataSourceItemListMap[packageName] =
-                    webDataSourceItemListMap[packageName]!! + listOf(item)
-            } else {
-                webDataSourceItemListMap[packageName] = listOf(item)
+    ): T? =
+        loadWebDataSourceFromClass(clazz, injector, null, null)
+
+    private fun <T : WebBookDataSource> loadWebDataSourceFromClass(
+        clazz: Class<T>,
+        injector: PluginInjector,
+        parent: HostPluginScope?,
+        pluginContext: PluginContext?
+    ): T? {
+        val scope = parent?.child() ?: HostPluginScope()
+        try {
+            val instance = injector.provideScoped<T>(clazz, scope, pluginContext)
+            if (instance == null) {
+                scope.close()
+                return null
+            }
+            require(pluginContext == null || instance.id.namespace == pluginContext.namespace) {
+                "Datasource namespace must match plugin namespace"
+            }
+            val info = clazz.getAnnotationsByType(WebDataSource::class.java).first()
+            if (!registerScopedSource(
+                    instance,
+                    WebDataSourceItem(instance.id, info.name, info.provider),
+                    scope
+                )
+            ) {
+                scope.close()
+                return null
+            }
+            return instance
+        } catch (error: Throwable) {
+            closeAfterFailure(scope, error)
+            throw error
+        }
+    }
+
+    private fun closeAfterFailure(scope: HostPluginScope, error: Throwable) {
+        runCatching { scope.close() }.exceptionOrNull()
+            ?.let { if (it !== error) error.addSuppressed(it) }
+    }
+
+    private fun removeScope(scope: HostPluginScope) {
+        removeSources { it.scope === scope }
+    }
+
+    private fun removeSources(matches: (SourceRegistration) -> Boolean) {
+        val removed = synchronized(webBookDataSources) {
+            val ids =
+                webBookDataSources.values.filter(matches).mapTo(mutableSetOf()) { it.source.id }
+            ids.forEach(webBookDataSources::remove)
+            webDataSourceItems.removeAll { it.id in ids }
+        }
+        if (removed) onWebDataSourceListChange()
+    }
+
+    fun getWebDataSourceProvider(): WebBookDataSourceProvider = mutableWebDataSourceProvider
+
+    /** 为后台任务按已保存的数据源 ID 创建独立的代理链，不改变当前选中的源。 */
+    fun getWebDataSourceProvider(id: Identifier.DataSource): ProxyWebBookDataSource? =
+        synchronized(webBookDataSources) { webBookDataSources[id]?.activeSource() }
+            ?.also { it.onLoad() }?.let(::createWebDataSourceProxy)
+
+    /** 兼容旧后台任务保存的整数源 ID。 */
+    fun getWebDataSourceProvider(sourceId: Int): ProxyWebBookDataSource? =
+        synchronized(webBookDataSources) {
+            webBookDataSources.entries.firstNotNullOfOrNull { (id, registration) ->
+                if (id.toLegacyCompatibleSourceId() == sourceId) registration.activeSource() else null
+            }
+        }?.also { it.onLoad() }?.let(::createWebDataSourceProxy)
+
+    private fun onWebDataSourceListChange() = runBlocking {
+        val selectedId = userDataRepository.userData(UserDataPath.Settings.Data.WebDataSourceId)
+            .get() ?: "Wenku8".ofId(Identifier::DataSource)
+        val selected = synchronized(webBookDataSources) {
+            webBookDataSources[selectedId]?.activeSource().also {
+                mutableWebDataSourceProvider.update(it ?: NotFoundWebDataSource(selectedId))
             }
         }
-    }
-
-    fun loadWebDataSourceClass(instance: WebBookDataSource): WebDataSourceItem {
-        val info = instance.javaClass.getAnnotationsByType(WebDataSource::class.java)
-        val item = WebDataSourceItem(
-            instance.id,
-            info.first().name,
-            info.first().provider,
-        )
-        registerWebDataSource(instance, item)
-        return item
-    }
-
-    fun unloadWebDataSourcesFromClassLoader(packageName: String) {
-        webDataSourceItemListMap.remove(packageName)?.let { items ->
-            val ids = items.map { it.id }.toSet()
-            _webDataSourceItems.removeAll { it.id in ids }
-            webBookDataSources.removeAll { it.id in ids }
-            onWebDataSourceListChange()
-        }
-    }
-
-    fun getWebDataSourceProvider(): WebBookDataSourceProvider {
-        return mutableWebDataSourceProvider
-    }
-
-    /**
-     * 为后台任务按已保存的数据源 ID 创建独立的代理链，避免切换当前数据源后读写到错误的源。
-     */
-    fun getWebDataSourceProvider(id: Identifier.DataSource): ProxyWebBookDataSource? =
-        webBookDataSources.find { it.id == id }
-            ?.also { it.onLoad() }
-            ?.let(::createWebDataSourceProxy)
-
-    /**
-     * 按旧任务的整数源 ID 查找数据源；新任务优先使用完整的 [Identifier.DataSource]。
-     */
-    fun getWebDataSourceProvider(sourceId: Int): ProxyWebBookDataSource? =
-        webBookDataSources.find { it.id.toLegacyCompatibleSourceId() == sourceId }
-            ?.id
-            ?.let { getWebDataSourceProvider(it) }
-
-    fun onWebDataSourceListChange() = runBlocking {
-        val webDataSourcesId = userDataRepository
-            .userData(UserDataPath.Settings.Data.WebDataSourceId)
-            .get()
-            ?: "Wenku8".ofId(Identifier::DataSource)
-        mutableWebDataSourceProvider.update(
-            webBookDataSources
-                .find { it.id == webDataSourcesId }
-                .also {
-                    it?.onLoad()
-                } ?: NotFoundWebDataSource(webDataSourcesId)
-        )
+        selected?.onLoad()
     }
 }

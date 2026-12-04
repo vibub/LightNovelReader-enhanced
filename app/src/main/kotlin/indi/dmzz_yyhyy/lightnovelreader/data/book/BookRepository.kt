@@ -700,6 +700,11 @@ class BookRepository @Inject constructor(
                 ?.toLegacyCompatibleSourceId()
             ?: webBookDataSource.id.toLegacyCompatibleSourceId()
 
-    override fun progressBookTagClick(tag: String) =
+    override fun progressBookTagClick(tag: Identifier.Tag) =
         webBookDataSource.progressBookTagClick(tag)
+
+    @Deprecated("Use progressBookTagClick(Identifier.Tag) instead")
+    @Suppress("DEPRECATION")
+    override fun progressBookTagClick(tag: String) =
+        webBookDataSource.origin.progressBookTagClick(tag)
 }
